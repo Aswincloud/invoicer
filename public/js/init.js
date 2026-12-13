@@ -73,8 +73,7 @@ function init(){
     // will not move it. Changing the letterhead under it would show (and
     // download, and attach) a document that is not the one stored.
     if(CURRENT_ID && e.target.value !== ACTIVE_BIZ){
-      alert("This invoice was issued by "+(((activeBiz()||{}).biz||{}).bizName || "another business")+
-            ", and a saved invoice keeps the business that issued it.\n\n"+
+      alert("A saved invoice is open, and it keeps the business that issued it.\n\n"+
             "Press New to start an invoice under a different business.");
       renderBizPicker();   // put the picker back
       return;

@@ -54,6 +54,7 @@ function makeDB({ invoices = [] } = {}) {
       if (db.webhook_events.some((e) => e.event_id === a[0])) return { meta: { changes: 0 } };
       db.webhook_events.push({ event_id: a[0], event_type: a[1], received_at: a[2], invoice_id: null }); return { meta: { changes: 1 } };
     }
+    if (s.startsWith("UPDATE webhook_events SET invoice_id=?") && db.failNoteOnce) { db.failNoteOnce = false; throw new Error("D1_ERROR: bookkeeping write failed"); }
     if (s.startsWith("UPDATE webhook_events SET invoice_id=?")) { const e = db.webhook_events.find((x) => x.event_id === a[1]); if (e) e.invoice_id = a[0]; return { meta: { changes: e ? 1 : 0 } }; }
     if (s.startsWith("SELECT i.*, u.email AS owner_email")) {
       if (s.includes("WHERE i.rzp_order_id = ?")) {
@@ -420,6 +421,16 @@ section("a delivery that fails while applying the payment is retried, not swallo
 
   const [, again] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_retry" }));
   ok("a third delivery is a duplicate again, and silent", again.duplicate === true && env._sent.length === 2);
+}
+
+section("a bookkeeping failure after the payment is recorded does not cost the receipts");
+{
+  const env = envWith({ invoices: [SHARED()] });
+  env.DB._db.failNoteOnce = true;
+  const quiet = console.error; console.error = () => {};
+  const [status] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_note" }));
+  console.error = quiet;
+  ok("200, PAID, and both receipts sent in the one delivery", status === 200 && env.DB._db.invoices[0].status === "PAID" && env._sent.length === 2, `${status} ${env._sent.length}`);
 }
 
 section("order.paid on a CANCELLED invoice is reported, never applied");

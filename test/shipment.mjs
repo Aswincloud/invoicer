@@ -170,6 +170,7 @@ import { amountsIn, hintMatches } from "../src/shipment.js";
     ["…nor assembled across two words",            hintMatches({ client_name: "Anand", total: 0 }, ["an and then"]), ""],
     ["the short first name still matches as a word", hintMatches({ client_name: "Ram K", total: 0 }, ["this is Ram, where is it?"]), "name"],
     ["full name typed without the space",          hintMatches(inv, ["VennilaR"]), "name"],
+    ["one billed word typed as two",               hintMatches({ client_name: "Senthilkumar", total: 0 }, ["Senthil Kumar here"]), "name"],
     ["full name across punctuation",               hintMatches({ client_name: "Hitesh Ubhe", total: 0 }, ["name: hitesh, ubhe"]), "name"],
     // The quoted invoice number is not evidence of knowing the amount.
     ["the invoice's own number is not its amount", hintMatches({ client_name: "", total: 2026, number: "INV-AC-2026-5732" }, ["status of inv-ac-2026-5732 please"]), ""],

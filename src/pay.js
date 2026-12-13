@@ -612,7 +612,9 @@ export async function razorpayWebhook(request, env, ctx) {
     // acknowledged and skipped - the payment would never be applied, and for
     // an ordinary invoice nothing else comes back for it. Forget the event so
     // the retry is handled as the first delivery it effectively is. Safe to
-    // repeat: both handlers check the invoice's own state before acting.
+    // repeat: both handlers check the invoice's own state before acting. What
+    // it recovers is a failure BEFORE the payment was recorded; nothing after
+    // that point is allowed to throw (see noteEventInvoice).
     if (eventId) {
       await env.DB.prepare("DELETE FROM webhook_events WHERE event_id=?").bind(eventId).run()
         .catch((e2) => console.error("could not release webhook event", eventId, String(e2?.message || e2)));
@@ -624,6 +626,20 @@ export async function razorpayWebhook(request, env, ctx) {
   // Razorpay times out at ~5s, so return immediately; the emails go out in the
   // background via ctx.waitUntil.
   return json({ ok: true });
+}
+
+/* Which invoice an event touched - bookkeeping for whoever reads the table
+   later, nothing more. It must never be able to fail a delivery: in the paths
+   below it runs AFTER the payment is recorded and BEFORE the receipts are
+   scheduled, so a throw here would release the event, and the retry would find
+   the invoice already paid and send nobody anything. */
+async function noteEventInvoice(env, eventId, invoiceId) {
+  if (!eventId) return;
+  try {
+    await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?").bind(invoiceId, eventId).run();
+  } catch (e) {
+    console.error("could not note the invoice on a webhook event", eventId, String(e?.message || e));
+  }
 }
 
 async function handleOrderPaid(env, ctx, evt, eventId) {
@@ -646,10 +662,7 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
     const made = await invoiceFromPaidOrder(env, rzpOrder, payment);
     if (!made?.inv) return;
     inv = made.inv;
-    if (eventId) {
-      await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?")
-        .bind(inv.id, eventId).run();
-    }
+    await noteEventInvoice(env, eventId, inv.id);
     // Only an invoice THIS event raised is notified. An existing one means a
     // second event id, or the owner's reconcile, got there first and has already
     // sent the receipts; sending again would be the double-receipt bug.
@@ -707,10 +720,7 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
     return;
   }
 
-  if (eventId) {
-    await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?")
-      .bind(inv.id, eventId).run();
-  }
+  await noteEventInvoice(env, eventId, inv.id);
 
   // Paid by card/Checkout: close the invoice's UPI QR, if one was minted, so the
   // customer cannot pay the same invoice a second time from the UPI button.
@@ -767,9 +777,7 @@ async function handleQrCredited(env, ctx, evt, eventId) {
   ).bind(qr.id).first();
   if (!inv) { console.log("qr_code.credited for a QR Invoicer does not own", qr.id); return; }
 
-  if (eventId) {
-    await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?").bind(inv.id, eventId).run();
-  }
+  await noteEventInvoice(env, eventId, inv.id);
 
   const got = Number(payment.amount) || 0;
   // The same payment reported again under another event id: already applied.

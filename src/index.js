@@ -610,7 +610,13 @@ async function authRequest(env, body) {
       <p style="color:#6b7280;font-size:12px">If the button doesn't work, paste this URL:<br>${link}</p>
       <p style="color:#9ca3af;font-size:11px">Didn't request this? You can safely ignore it.</p></div>`,
   });
-  if (!res.ok) return bad("could not send email: " + (res.error || res.status), 502);
+  if (!res.ok) {
+    // No email went out, so this attempt must not count against the address:
+    // three failed sends would otherwise lock it out for 15 minutes with a
+    // message pointing at a link that was never delivered.
+    await env.DB.prepare("DELETE FROM login_tokens WHERE token=?").bind(token).run().catch(() => {});
+    return bad("could not send email: " + (res.error || res.status), 502);
+  }
   return json({ ok: true, message: "Check your email for the sign-in link." });
 }
 

@@ -121,7 +121,17 @@ function applyBiz(id, opts){
   render();
 }
 
+/* A saved invoice keeps the business that issued it (see applyBiz), so the two
+   buttons that would switch business under it say so instead. */
+function bizSwitchBlocked(){
+  if(!CURRENT_ID) return false;
+  alert("A saved invoice is open, and it keeps the business that issued it.\n\n"+
+        "Press New first, then add or delete a business.");
+  return true;
+}
+
 async function createBizProfile(){
+  if(bizSwitchBlocked()) return;
   const name = (prompt("Name for the new business?") || "").trim();
   if(!name) return;
   try{
@@ -135,6 +145,7 @@ async function deleteBizProfile(){
   const b = activeBiz();
   if(!b) return;
   if(BIZ_LIST.length < 2) return;
+  if(bizSwitchBlocked()) return;
   if(!confirm(`Delete "${b.biz.bizName || "this business"}"?\n\n`+
               `Invoices already issued under it keep their details, so it can `+
               `only be deleted if it has none.`)) return;

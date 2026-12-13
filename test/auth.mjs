@@ -84,7 +84,9 @@ const count = (t) => db.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n;
   check("a GET is not subject to the check", r.status === 200);
   // Signature-authorised service routes sit above it and must not be caught.
   r = await call("/api/ingest/order", { method: "POST", headers: { origin: "https://shop.example.com" }, body: {} });
-  check("service routes are untouched by the origin check", r.status !== 403 || !(await r.json()).error?.includes("cross-origin"), `${r.status}`);
+  check("service routes are untouched by the origin check", r.status !== 403 && !(await r.text()).includes("cross-origin"), `${r.status}`);
+  r = await call("/api/pay/start", { method: "POST", headers: { origin: "https://elsewhere.example.com" }, body: {} });
+  check("token/public pay routes are untouched by it too", r.status !== 403, `${r.status}`);
 }
 
 // ── cookies ────────────────────────────────────────────────────────
@@ -105,6 +107,18 @@ const ask = (email) => call("/api/auth/request", { method: "POST", headers: { or
   check("links: three per address, the fourth is 429", codes.join() === "200,200,200,429", codes.join());
   check("links: the refused request sent no email and stored no token", sent.length === 3 && count("login_tokens") === 3);
   check("links: another address is not affected", (await ask("second@example.com")).status === 200);
+
+  // A send that fails must not use up one of the address's three.
+  {
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => new Response("provider down", { status: 500 });
+    const codes2 = [];
+    for (let i = 0; i < 4; i++) codes2.push((await ask("unlucky@example.com")).status);
+    globalThis.fetch = real;
+    check("links: failed sends leave no token and never lock the address", codes2.join() === "502,502,502,502" &&
+      db.prepare("SELECT COUNT(*) n FROM login_tokens WHERE email='unlucky@example.com'").get().n === 0, codes2.join());
+    check("links: …so the next real attempt goes through", (await ask("unlucky@example.com")).status === 200);
+  }
 
   // Race two requests on one link: exactly one session.
   const token = db.prepare("SELECT token FROM login_tokens WHERE email='new@example.com' LIMIT 1").get().token;
