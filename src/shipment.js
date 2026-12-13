@@ -410,24 +410,47 @@ export function amountsIn(text) {
     .filter((n) => Number.isFinite(n));
 }
 
+// More distinct figures than this in what the customer typed and the amount is
+// not accepted at all: one message can otherwise carry hundreds of guesses, and
+// "any one matching is enough" turns into "try them all". A real customer
+// states one amount; the headroom is for the phone number, pincode or date that
+// may sit in the same few messages.
+const MAX_AMOUNT_CANDIDATES = 6;
+
+const words = (s) => String(s || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
 export function hintMatches(inv, hints) {
   const texts = (Array.isArray(hints) ? hints : []).map((h) => String(h || "")).filter(Boolean);
   if (!texts.length) return "";
   const joined = texts.join(" \n ");
-  const normJoined = normText(joined);
 
   // Name: the full billed-to name, or its first word when that is 3+ letters
   // ("Vennila" for "Vennila R"). Two letters would match half the alphabet.
-  const name = normText(inv.client_name);
-  const first = normText(String(inv.client_name || "").trim().split(/\s+/)[0]);
-  if (name.length >= 3 && normJoined.includes(name)) return "name";
-  if (first.length >= 3 && normJoined.includes(first)) return "name";
+  // Compared word by word, not as a substring of everything typed: "Ram" must
+  // not be found inside "program", nor a name assembled across two words.
+  const typed = words(joined);
+  const name = words(inv.client_name);
+  const whole = name.join("");
+  if (whole.length >= 3) {
+    if (typed.includes(whole)) return "name";                       // "VennilaR"
+    for (let i = 0; name.length > 1 && i + name.length <= typed.length; i++) {
+      if (name.every((w, k) => typed[i + k] === w)) return "name";  // "vennila r"
+    }
+  }
+  if (name[0] && name[0].length >= 3 && typed.includes(name[0])) return "name";
 
   // Amount: the invoice total, to the rupee or exactly. "350" matches 350.00.
+  // The invoice's own number is taken out first - it is what the customer
+  // quoted to get here, so its digits ("INV-AC-2026-5732") prove nothing.
   const total = Number(inv.total);
   if (Number.isFinite(total) && total > 0) {
-    for (const n of amountsIn(joined)) {
-      if (Math.abs(n - total) < 0.005 || Math.round(n) === Math.round(total)) return "amount";
+    const number = String(inv.number || "").trim().toUpperCase();
+    const text = number ? joined.toUpperCase().split(number).join(" ") : joined;
+    const candidates = [...new Set(amountsIn(text))];
+    if (candidates.length <= MAX_AMOUNT_CANDIDATES) {
+      for (const n of candidates) {
+        if (Math.abs(n - total) < 0.005 || Math.round(n) === Math.round(total)) return "amount";
+      }
     }
   }
 
