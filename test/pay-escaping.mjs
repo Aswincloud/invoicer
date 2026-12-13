@@ -122,7 +122,17 @@ check("title is HTML-escaped", !/<title>[^<]*<script>/i.test(html));
     };
     return (await payLinkPage(env)).text();
   };
-  const inline = (html) => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  // The page's inline script bodies, found by plain string search (any case)
+  // rather than a tag-matching regex.
+  const inline = (html) => {
+    const low = html.toLowerCase(), out = [];
+    for (let at = low.indexOf("<script>"); at !== -1; at = low.indexOf("<script>", at + 1)) {
+      const end = low.indexOf("</script", at);
+      if (end === -1) break;
+      out.push(html.slice(at + "<script>".length, end));
+    }
+    return out;
+  };
   const compiles = (src) => { try { new Function(src); return true; } catch { return false; } };
 
   for (const name of ["Aswin's Prints", "Back\\slash & Co\\", 'Quote "Works"', `Acme${HOSTILE}`, "Line Sep"]) {
