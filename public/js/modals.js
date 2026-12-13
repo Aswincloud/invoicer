@@ -83,6 +83,12 @@ function wireSettings(){
   $("btnSettings").onclick = openSettings;
   $("setClose").onclick = closeSettings;
   $("setModal").onclick = (e)=>{ if(e.target===$("setModal")) closeSettings(); };
+  // Escape closes, as it already does for the sign-in and WhatsApp dialogs.
+  document.addEventListener("keydown", (e) => {
+    if(e.key !== "Escape") return;
+    if(!$("setModal").hidden) closeSettings();
+    if(!$("invModal").hidden) closeInvoices();
+  });
   $("setSave").onclick = saveSettings;
 }
 document.addEventListener("DOMContentLoaded", wireSettings);
@@ -174,9 +180,19 @@ async function copyPayLink(inv, btn){
 }
 
 // Load a saved invoice back into the editor form + preview.
+// Resolves true when the invoice is in the form, false when it could not be
+// loaded - callers that go on to SEND what is in the form must check.
 async function openInvoiceInEditor(id){
   try{
     const { inv, items } = await api("/invoices/"+id);
+    // The letterhead of the business that ISSUED it. The preview, the PDF and
+    // the thermal receipt are all drawn from the form, so with another business
+    // selected a reopened invoice showed - and emailed as its attachment - the
+    // wrong name, GSTIN, logo and payment details. CURRENT_ID is cleared first
+    // so this reads as a switch, not as an edit of the invoice being replaced.
+    CURRENT_ID = null;
+    if(inv.business_id && inv.business_id !== ACTIVE_BIZ && BIZ_LIST.some(b => b.id === inv.business_id))
+      applyBiz(inv.business_id, {defaults:false});
     // client + invoice fields
     $("invNo").value    = inv.number || "";
     $("issueDate").value= inv.issue_date || "";
@@ -235,7 +251,8 @@ async function openInvoiceInEditor(id){
     render();
     closeInvoices();
     window.scrollTo({top:0, behavior:"smooth"});
-  }catch(e){ alert("Couldn't open invoice: "+e.message); }
+    return true;
+  }catch(e){ alert("Couldn't open invoice: "+e.message); return false; }
 }
 
 async function emailSavedInvoice(inv){
@@ -244,7 +261,9 @@ async function emailSavedInvoice(inv){
   try{
     // Load this invoice into the editor so the preview (and thus the attached
     // PDF) matches exactly what we're emailing, then render + attach.
-    await openInvoiceInEditor(inv.id);
+    // If it could not be loaded, stop: the form still holds some OTHER invoice,
+    // and its PDF would go to this invoice's client.
+    if(!await openInvoiceInEditor(inv.id)) return;
     const pdfBase64 = await tryRenderPdf();
     await api("/invoices/"+inv.id+"/email",{method:"POST",body:JSON.stringify({to, pdfBase64})});
     alert("Invoice emailed to "+to+" ✓"+(pdfBase64?" (PDF attached)":""));

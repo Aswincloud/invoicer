@@ -24,7 +24,7 @@ function render(){
     // is free.
     `<td class="r">${plainNum(i.rate)}</td>`+
     `<td class="r">${fmt(i.amt)}</td></tr>`).join("")
-    || `<tr><td colspan="4" style="color:#9ca3af;text-align:center;padding:20px">Add line items to see them here…</td></tr>`;
+    || `<tr><td colspan="4" style="color:#6b7280;text-align:center;padding:20px">Add line items to see them here…</td></tr>`;
 
   const taxHtml = t.taxRows.map(([l,val]) =>
     `<tr><td>${esc(l)}</td><td class="r">${fmt(val)}</td></tr>`).join("");

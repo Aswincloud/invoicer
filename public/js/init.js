@@ -2,7 +2,15 @@
    Part of the client; see core.js for the load order. Shares the global scope with the other parts. */
 "use strict";
 // ── init ─────────────────────────────────────────────────────────
-function todayISO(d=0){ const t=new Date(); t.setDate(t.getDate()+d); return t.toISOString().slice(0,10); }
+// The date on the wall where the invoice is being written, not the date in
+// UTC. toISOString() is UTC, so in India every invoice started between
+// midnight and 05:30 was issued "yesterday" (and west of Greenwich an evening
+// invoice was dated tomorrow) - and the default due date moved with it.
+function todayISO(d=0){
+  const t=new Date(); t.setDate(t.getDate()+d);
+  const p=n=>String(n).padStart(2,"0");
+  return t.getFullYear()+"-"+p(t.getMonth()+1)+"-"+p(t.getDate());
+}
 function init(){
   loadBiz();
   wireSections();
@@ -60,13 +68,36 @@ function init(){
   ["giftCode","giftAmount"].forEach(f =>
     $(f).addEventListener("input", render));
   syncGift();
-  $("bizPicker").onchange = (e) => applyBiz(e.target.value);
+  $("bizPicker").onchange = (e) => {
+    // A saved invoice belongs to the business that issued it, and the server
+    // will not move it. Changing the letterhead under it would show (and
+    // download, and attach) a document that is not the one stored.
+    if(CURRENT_ID && e.target.value !== ACTIVE_BIZ){
+      alert("This invoice was issued by "+(((activeBiz()||{}).biz||{}).bizName || "another business")+
+            ", and a saved invoice keeps the business that issued it.\n\n"+
+            "Press New to start an invoice under a different business.");
+      renderBizPicker();   // put the picker back
+      return;
+    }
+    applyBiz(e.target.value);
+  };
   $("bizNew").onclick      = createBizProfile;
   $("bizDelete").onclick   = deleteBizProfile;
   $("btnReset").onclick = () => {
     if(!confirm("Start a new blank invoice? (Your saved business details are kept.)")) return;
     ["clName","clEmail","clPhone","clAddr","clGst","notes","shipping","shippingMode",
      "targetTotal","giftCode","giftAmount"].forEach(f=>$(f).value="");
+    // Back to what a first visit shows. Without this a new invoice inherited
+    // the currency, tax mode, tax rate and discount of whichever saved invoice
+    // had been open last - open an old USD invoice at 0% tax, press New, and
+    // the "blank" invoice was in dollars with no tax.
+    ["currency","taxMode","taxRate","discount"].forEach(f => {
+      const el=$(f);
+      if(el.tagName==="SELECT"){
+        const o=[...el.options].find(x=>x.defaultSelected) || el.options[0];
+        el.value = o ? o.value : "";
+      } else el.value = el.defaultValue;
+    });
     $("giftOn").checked = false; syncGift();
     syncShippingMode();
     // Packaging carries a business default, so a fresh invoice gets the default
@@ -86,14 +117,30 @@ function init(){
     $("amountReceived").value = "";
     CURRENT_ID = null;           // ...and is not an edit of anything
     $("items").innerHTML=""; addItem();
-    freshInvoiceNumber().then(nu => { $("invNo").value = nu; render(); });
+    // Guarded like the other two callers: an invoice opened before this
+    // answers must keep its own number.
+    freshInvoiceNumber().then(nu => { if(!CURRENT_ID) { $("invNo").value = nu; render(); } });
     $("issueDate").value=todayISO(0); $("dueDate").value="";  // due date optional
+    // ...then this business's own defaults on top (currency, tax, discount,
+    // notes, due-in-days), exactly as a fresh page load applies them.
+    applyDefaults((activeBiz() || {}).defaults);
+    applyInference();
     render();
   };
   render();
 }
 document.addEventListener("DOMContentLoaded", init);
 
+
+/* The top bar's real height, for the sticky panes in styles.css. It is one row
+   signed out and can be two signed in on a narrow window, and a fixed offset
+   can only be right for one of those. */
+(function trackBarHeight(){
+  const bar = document.querySelector(".topbar");
+  if(!bar || !window.ResizeObserver) return;   // the CSS falls back to one row
+  new ResizeObserver(() =>
+    document.documentElement.style.setProperty("--bar-h", bar.offsetHeight+"px")).observe(bar);
+})();
 
 /* ── theme (dark default, persisted) ───────────────────────────── */
 const THEME_KEY = "invoicer.theme";

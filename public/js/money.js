@@ -28,7 +28,7 @@ function itemRow(desc="",qty="1",rate=""){
   const div = document.createElement("div");
   div.className = "item";
   div.innerHTML =
-    `<input class="d" placeholder="Description — e.g. Consulting services" value="${esc(desc)}">`+
+    `<input class="d" aria-label="Item description" placeholder="Description — e.g. Consulting services" value="${esc(desc)}">`+
     `<div class="item-nums">`+
       // Qty arrows move by 1 — counting units is the norm, and the old 0.01 step
       // made them crawl. A fractional qty (2.5 kg, 1.5 hours) still computes
