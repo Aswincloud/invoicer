@@ -141,6 +141,26 @@ const ask = (email) => call("/api/auth/request", { method: "POST", headers: { or
   check("errors: a share token in the path is masked in the log", !logged.some((l) => l.includes(tok)) && logged.some((l) => l.includes("/u/<token>")));
 }
 
+// ── response headers ───────────────────────────────────────────────
+{
+  let r = await call("/api/me");
+  check("headers: an API answer is nosniff, unframeable and never cached",
+    r.headers.get("x-content-type-options") === "nosniff" && r.headers.get("cache-control") === "no-store" &&
+    r.headers.get("x-frame-options") === "SAMEORIGIN" && /frame-ancestors 'self'/.test(r.headers.get("content-security-policy") || ""));
+  r = await call("/api/auth/providers");
+  check("headers: a handler's own cache-control is kept", r.headers.get("cache-control") === "max-age=300" && r.headers.get("x-content-type-options") === "nosniff");
+  r = await call("/i/not-a-real-token");
+  check("headers: a share page keeps the path out of cross-site referrers", r.status === 404 && r.headers.get("referrer-policy") === "strict-origin-when-cross-origin" && r.headers.get("x-robots-tag") === "noindex, nofollow");
+  r = await call("/api/auth/verify?token=nope");
+  check("headers: a redirect still redirects", r.status === 302 && r.headers.get("location") === "/?auth=invalid" && r.headers.get("x-content-type-options") === "nosniff");
+  const asset = new Response("asset");
+  r = await worker.fetch(new Request(BASE + "/styles.css"), { ...env, ASSETS: { fetch: async () => asset } }, { waitUntil() {} });
+  check("headers: a static file is handed back untouched (public/_headers covers it)", r === asset);
+  const rules = readFileSync(new URL("../public/_headers", import.meta.url), "utf8");
+  check("headers: the static rules carry a CSP, nosniff and a frame rule",
+    /^\/\*$/m.test(rules) && /^\s+Content-Security-Policy: .*frame-ancestors 'self'/m.test(rules) && /^\s+X-Content-Type-Options: nosniff$/m.test(rules));
+}
+
 // ── cron sweep ─────────────────────────────────────────────────────
 {
   const t = Date.now(), day = 24 * 60 * 60 * 1000;

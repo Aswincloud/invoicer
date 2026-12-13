@@ -60,41 +60,80 @@ export default {
   // response rather than inside it.
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/api/")) {
-      try { return await api(request, env, url, ctx); }
-      catch (e) { return serverError(e, url.pathname); }
-    }
-
-    // Public invoice link. Above the assets fallback, which would 404 it — there
-    // is no /i/<token> file, the page is rendered from the database.
-    // The public "pay me" page. No token: anyone with the link may open it, and
-    // nothing is written until Razorpay confirms a payment - see src/paylink.js.
-    if ((url.pathname === "/pay" || url.pathname === "/pay/") && request.method === "GET") {
-      try { return await payLinkPage(env); }
-      catch (e) { return serverError(e, url.pathname); }
-    }
-
-    // Pay by UPI: the second button on a WhatsApp payment request. Same token as
-    // /i/<token>; see upiPage in src/pay.js.
-    const upi = url.pathname.match(/^\/u\/([0-9a-f]{32})\/?$/);
-    if (upi && request.method === "GET") {
-      try { return await upiPage(env, upi[1], request); }
-      catch (e) { return serverError(e, url.pathname); }
-    }
-
-    const share = url.pathname.match(/^\/i\/([^/]+?)(\/logo|\.pdf)?\/?$/);
-    if (share && request.method === "GET") {
-      try {
-        if (share[2] === "/logo") return await shareLogo(env, share[1]);
-        if (share[2] === ".pdf")  return await sharePdf(env, share[1]);
-        return await sharePage(env, share[1]);
-      } catch (e) { return serverError(e, url.pathname); }
-    }
-
-    // everything else → static assets
-    return env.ASSETS.fetch(request);
+    const res = await route(request, env, ctx, url);
+    // Static files carry their headers from public/_headers; only what this
+    // Worker produced itself is dressed here.
+    return res === ASSET ? env.ASSETS.fetch(request) : withSecurityHeaders(res, url.pathname.startsWith("/api/"));
   },
 };
+
+// Returned by route() for "not mine": the request goes to the static assets
+// untouched, so their caching, ETags and 304s behave exactly as before.
+const ASSET = Symbol("asset");
+
+async function route(request, env, ctx, url) {
+  if (url.pathname.startsWith("/api/")) {
+    try { return await api(request, env, url, ctx); }
+    catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // The public "pay me" page. No token: anyone with the link may open it, and
+  // nothing is written until Razorpay confirms a payment - see src/paylink.js.
+  if ((url.pathname === "/pay" || url.pathname === "/pay/") && request.method === "GET") {
+    try { return await payLinkPage(env); }
+    catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // Pay by UPI: the second button on a WhatsApp payment request. Same token as
+  // /i/<token>; see upiPage in src/pay.js.
+  const upi = url.pathname.match(/^\/u\/([0-9a-f]{32})\/?$/);
+  if (upi && request.method === "GET") {
+    try { return await upiPage(env, upi[1], request); }
+    catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // Public invoice link. Above the assets fallback, which would 404 it — there
+  // is no /i/<token> file, the page is rendered from the database.
+  const share = url.pathname.match(/^\/i\/([^/]+?)(\/logo|\.pdf)?\/?$/);
+  if (share && request.method === "GET") {
+    try {
+      if (share[2] === "/logo") return await shareLogo(env, share[1]);
+      if (share[2] === ".pdf")  return await sharePdf(env, share[1]);
+      return await sharePage(env, share[1]);
+    } catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // everything else → static assets
+  return ASSET;
+}
+
+/* Headers every response this Worker builds should carry, added in one place
+   so a new route cannot forget them. Nothing a handler set is overwritten.
+
+   - nosniff: a response is only ever what its content-type says.
+   - Referrer-Policy: /i/<token> and /u/<token> have their credential in the
+     URL; other sites get the origin at most, never the path.
+   - Framing: these pages take payments and the API acts on a session, so
+     neither may be drawn inside another site's page.
+   - base-uri / object-src: cheap closures of two injection routes. There is
+     deliberately no script-src here: the pay pages run inline scripts with
+     the invoice baked in, and Razorpay Checkout and Turnstile load their own.
+   - API answers are per-account and must never be stored by a cache or
+     replayed from one; a handler that wants caching (auth/providers) says so
+     itself and is left alone. */
+function withSecurityHeaders(res, isApi) {
+  let out = res;
+  // A Response that came back from fetch() has immutable headers; copy it.
+  try { out.headers.set("x-content-type-options", "nosniff"); }
+  catch { out = new Response(res.body, res); out.headers.set("x-content-type-options", "nosniff"); }
+  const h = out.headers;
+  const add = (k, v) => { if (!h.has(k)) h.set(k, v); };
+  add("referrer-policy", "strict-origin-when-cross-origin");
+  add("x-frame-options", "SAMEORIGIN");
+  add("content-security-policy", "frame-ancestors 'self'; base-uri 'self'; object-src 'none'");
+  if (isApi) add("cache-control", "no-store");
+  return out;
+}
 
 /* An unexpected throw. The detail goes to the Worker log (observability is on,
    see wrangler.toml) and NOT to the caller: these messages are D1 and runtime

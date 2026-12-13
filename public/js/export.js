@@ -6,19 +6,33 @@
 // emails. If the CDN is unreachable or rendering fails, callers fall back to
 // sending the email without the attachment.
 const _scriptCache = {};
-function loadScript(src){
+// `integrity` pins the exact file: these two run with full access to the page
+// (the signed-in session, every invoice on screen), so a CDN copy that differs
+// by one byte from the published release is refused by the browser instead of
+// executed. The hashes are the ones cdnjs publishes for these versions; a
+// version bump must change the hash with it.
+function loadScript(src, integrity){
   return _scriptCache[src] || (_scriptCache[src] = new Promise((res, rej) => {
     const s = document.createElement("script");
     s.src = src; s.async = true;
-    s.onload = res; s.onerror = () => rej(new Error("Failed to load "+src));
+    if(integrity){ s.integrity = integrity; s.crossOrigin = "anonymous"; s.referrerPolicy = "no-referrer"; }
+    s.onload = res;
+    s.onerror = () => {
+      // Forget the failure, so the next press tries again: a cached rejection
+      // meant one network blip disabled PDF export until the page was reloaded.
+      delete _scriptCache[src]; s.remove();
+      rej(new Error("Failed to load "+src));
+    };
     document.head.appendChild(s);
   }));
 }
 async function ensurePdfLibs(){
   if(!window.html2canvas)
-    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js",
+      "sha512-BNaRQnYJYiPSqHHDb58B0yaPfCu+Wgds8Gp/gU33kqBtgNS4tSPHuGibyoeqMV/TJlSKda6FXzoEyYGjTe+vXA==");
   if(!(window.jspdf && window.jspdf.jsPDF))
-    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js",
+      "sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA==");
 }
 
 // Rasterize #paper and lay it into an A4 PDF, slicing across pages if the
