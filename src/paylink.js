@@ -29,7 +29,7 @@
  * 50,000. Turnstile, when configured, stops bots reaching Razorpay at all.
  */
 
-import { json, bad, uid, now, randToken, jsonForScript } from "./lib.js";
+import { json, bad, uid, now, randToken, jsonForScript, businessDate } from "./lib.js";
 import { createOrder, publicKeyId, paymentsConfigured } from "./razorpay.js";
 import { toE164 } from "./wa.js";
 import { defaultBusiness } from "./business.js";
@@ -201,7 +201,6 @@ export async function invoiceFromPaidOrder(env, rzpOrder, payment) {
   if (total <= 0) { console.error("paylink webhook: zero amount", rzpOrder.id); return null; }
 
   const paidAt = Number(payment?.created_at) ? Number(payment.created_at) * 1000 : now();
-  const d = new Date(paidAt);
   // Numbered like every other invoice on the account — the business's prefix
   // and a random unused 4-digit serial from the pool the dashboard draws from —
   // so a receipt born from a payment reads INV-AC-2026-5732, not PL-2026-0004.
@@ -227,7 +226,7 @@ export async function invoiceFromPaidOrder(env, rzpOrder, payment) {
            share_token,source,source_ref,created_at,updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       ).bind(
-        id, user.id, biz.id, number, d.toISOString().slice(0, 10), "", "₹", "none", 0,
+        id, user.id, biz.id, number, businessDate(paidAt, env.BUSINESS_TIMEZONE), "", "₹", "none", 0,
         0, 0, "", 0, 0, "PAID", "Paid online via the pay link.",
         String(notes.name || "").slice(0, 80), String(notes.email || "").slice(0, 120),
         toE164(notes.phone) || "", String(notes.address || "").slice(0, 250), "", total, paidAt, rzpOrder.id, paise, payment?.id || null,

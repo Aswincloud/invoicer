@@ -155,6 +155,28 @@ export function baseUrl(value, fallback = "") {
   return out;
 }
 
+/* The calendar date, "YYYY-MM-DD", at the business - not in UTC.
+
+   A Worker's clock is UTC, and a date taken from toISOString() is the UTC
+   date: every payment between midnight and 05:30 in India was written onto its
+   invoice as the day before, and one in the small hours of 1 April or
+   1 January landed in the previous financial or calendar year - on a document
+   whose date is what the tax return is filed from. The zone is the business's,
+   whoever the customer is; BUSINESS_TIMEZONE overrides it for a deployment
+   outside India. An unknown zone name falls back rather than throwing. */
+const DEFAULT_TZ = "Asia/Kolkata";
+export function businessDate(ms, tz) {
+  const at = new Date(Number(ms) || Date.now());
+  const read = (zone) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(at).map((x) => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day}`;
+  };
+  try { return read(String(tz || "").trim() || DEFAULT_TZ); }
+  catch { return read(DEFAULT_TZ); }
+}
+
 /* Is this state-changing request coming from our own pages?
 
    The session cookie is SameSite=Lax, which stops a cross-SITE form post from

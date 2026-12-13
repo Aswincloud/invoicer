@@ -102,6 +102,10 @@ production, set them with `wrangler secret put`:
 | `WA_SHIPPED_BUTTON_BASE` | Optional; the fixed URL prefix of `order_shipped_link`'s button, default `https://shiptrack.aswincloud.com/track/`. The message sends the rest of the tracking link (`<carrier>/<awb>`) as the button's dynamic suffix |
 | `INVOICER_CHAT_SECRET` | Shared with the support bot; signs `POST /api/chat/shipments` |
 
+Optional var: `BUSINESS_TIMEZONE` (an IANA name, default `Asia/Kolkata`) — the
+calendar an auto-raised invoice is dated in. A Worker's clock is UTC, so without
+it a payment taken just after midnight would be dated the day before.
+
 Magic link works with just `RESEND_API_KEY` + a session key. SSO buttons only
 appear when the broker trio (`AUTH_BROKER_URL` + `RELAY_SECRET` +
 `SESSION_SECRET`) is configured.
@@ -333,6 +337,25 @@ Migration note: `d1 migrations apply --remote` failed in Sept 2026 because
 They were recorded (metadata only, every column verified present first) and
 `0019` applied normally. If it happens again, that is the fix — not re-running
 the SQL.
+
+### Security model, briefly
+
+- **Sessions** are a random id in an HttpOnly, Secure, SameSite=Lax cookie,
+  HMAC-signed and looked up in D1. Every state-changing `/api` request that
+  could carry that cookie must also come from this site's own origin
+  (`sameOrigin` in `src/lib.js`); the signed service-to-service routes and the
+  token-authorised pay routes are exempt because they never read it.
+- **Sign-in links** are single-use, expire in 15 minutes, and are capped at 3
+  per address per 15 minutes and 40 per hour overall (`LINKS_PER_EMAIL`,
+  `LINKS_GLOBAL` in `src/index.js`). OAuth sign-in is not capped here.
+- **Response headers**: the static app's come from `public/_headers` (including
+  its Content-Security-Policy — edit that file when adding a new script, font
+  or image origin). Pages and API responses the Worker builds get theirs from
+  `withSecurityHeaders` in `src/index.js`.
+- **CDN scripts** (html2canvas, jsPDF) are pinned with Subresource Integrity in
+  `public/js/export.js`; bumping a version means updating its hash.
+- **Errors**: an unexpected exception is logged (Workers Logs) and answered
+  with a bare `server error`.
 
 ## Notes
 

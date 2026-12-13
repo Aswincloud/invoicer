@@ -318,6 +318,16 @@ section("the invoice reads correctly");
   ok("marked PAID", inv.status === "PAID");
   ok("no due date on a settled invoice", inv.due_date === "");
   ok("issue date is the payment date", inv.issue_date === "2026-08-06", inv.issue_date);
+  // 00:30 on 1 April in India is still 31 March in UTC. The invoice belongs to
+  // the day - and the financial year - the business was in when it was paid.
+  const late = buildInvoice({ ...order, paid_at: Date.parse("2027-03-31T19:00:00Z") }, order.receipt, USER);
+  ok("a payment just after midnight IST is dated that day, not the UTC day before", late.inv.issue_date === "2027-04-01" && late.inv.notes.includes("2027-04-01"), late.inv.issue_date);
+  const ny = buildInvoice({ ...order, paid_at: Date.parse("2026-12-31T20:00:00Z") }, order.receipt, USER);
+  ok("…and numbered in the year it was paid in", ny.inv.number.startsWith("AP-2027-") && ny.inv.issue_date === "2027-01-01", ny.inv.number);
+  const utc = buildInvoice({ ...order, paid_at: Date.parse("2027-03-31T19:00:00Z") }, order.receipt, USER, "UTC");
+  ok("BUSINESS_TIMEZONE moves the business elsewhere", utc.inv.issue_date === "2027-03-31", utc.inv.issue_date);
+  const bogus = buildInvoice({ ...order, paid_at: Date.parse("2027-03-31T19:00:00Z") }, order.receipt, USER, "Not/AZone");
+  ok("an unknown zone falls back instead of failing the order", bogus.inv.issue_date === "2027-04-01", bogus.inv.issue_date);
   ok("notes cite the order", inv.notes.includes("AP-1a2b3c4d"), inv.notes);
   ok("billed to the customer", inv.client_email === "buyer@example.com");
   ok("address is assembled", /Chennai/.test(inv.client_addr) && /600001/.test(inv.client_addr),
