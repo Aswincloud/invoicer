@@ -173,3 +173,24 @@ export function sameOrigin(request, env, url) {
   const site = request.headers.get("sec-fetch-site");
   return !site || site === "same-origin" || site === "none";
 }
+
+/* JSON safe to embed inside a <script> block.
+
+   JSON.stringify escapes quotes but NOT the two-character sequence `</`, so a
+   value containing `</script>` closes the block early and everything after it
+   is parsed as HTML — arbitrary script execution on this page.
+
+   That is reachable by someone who is not the invoice owner: client_name on a
+   shop-raised invoice is whatever the customer typed at checkout (ingest.js
+   maps it straight from `customer.name`). Escaping `<` as < is the fix —
+   JSON.parse and the JS parser both read it back as `<`, so the value is
+   unchanged, but the HTML tokeniser never sees a tag.
+
+   U+2028/U+2029 are legal in JSON strings and were illegal in JS string
+   literals before ES2019; escaped too, since this is pasted into source. */
+export function jsonForScript(value) {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/[\u2028\u2029]/g, (c) =>
+      (c === "\u2028" ? "\\u2028" : "\\u2029"));
+}

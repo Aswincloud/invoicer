@@ -100,7 +100,15 @@ function makeDB({ invoices = [] } = {}) {
       if (db.hideOnce) { db.hideOnce = false; return { first: null }; }
       const i = db.invoices.find((x) => x.source_ref === a[0]); return { first: i ? { id: i.id } : null };
     }
-    if (s.startsWith("UPDATE invoices SET status='PAID'")) { const i = db.invoices.find((x) => x.id === a[3]); if (i) { i.status = "PAID"; i.paid_at = a[0]; } return { meta: { changes: i ? 1 : 0 } }; }
+    if (s.startsWith("UPDATE invoices SET status='PAID'")) {
+      // failPaidOnce: D1 has a bad moment exactly as the payment is being applied.
+      if (db.failPaidOnce) { db.failPaidOnce = false; throw new Error("D1_ERROR: storage operation exceeded timeout"); }
+      // The statement's own guard, so a test can race two events on one row.
+      const i = db.invoices.find((x) => x.id === a[3] && !["PAID", "VOID"].includes(x.status));
+      if (i) { i.status = "PAID"; i.paid_at = a[0]; i.rzp_payment_id = i.rzp_payment_id || a[1]; }
+      return { meta: { changes: i ? 1 : 0 } };
+    }
+    if (s.startsWith("DELETE FROM webhook_events WHERE event_id=?")) { const n = db.webhook_events.length; db.webhook_events = db.webhook_events.filter((e) => e.event_id !== a[0]); return { meta: { changes: n - db.webhook_events.length } }; }
     if (s.startsWith("UPDATE invoices SET share_token=COALESCE(share_token, ?)")) { const i = db.invoices.find((x) => x.id === a[2]); if (i) i.share_token = i.share_token || a[0]; return { meta: { changes: i ? 1 : 0 } }; }
     if (s.startsWith("SELECT share_token FROM invoices WHERE id=?")) { const i = db.invoices.find((x) => x.id === a[0]); return { first: i ? { share_token: i.share_token || null } : null }; }
     if (s.startsWith("UPDATE invoices SET wa_message_id=?")) { const i = db.invoices.find((x) => x.id === a[3]); if (i) { i.wa_message_id = a[0]; i.wa_sent_at = a[1]; } return { meta: { changes: i ? 1 : 0 } }; }
@@ -383,6 +391,63 @@ section("cron sweep: off when pay links or Razorpay are off, and never throws");
   const realFetch = globalThis.fetch; globalThis.fetch = async () => { throw new Error("network down"); };
   const r = await sweepPayLinks(broken); globalThis.fetch = realFetch;
   ok("a Razorpay outage is reported, not thrown", r.ok === false && /down|refused/i.test(r.error || ""), JSON.stringify(r));
+}
+
+// An ordinary invoice with a pay link out: created in the dashboard, order
+// minted when the client opened /i/<token>. Unlike a /pay payment, nothing
+// sweeps for these - the webhook is the only thing that ever marks them paid.
+const SHARED = (over = {}) => ({ id: "inv-9", user_id: "u-1", business_id: "b-1", number: "INV-AP-2026-4410", status: "UNPAID",
+  currency: "₹", total: 250, tax_mode: "none", client_name: "Meena", client_email: "meena@example.com", client_phone: "",
+  share_token: "c".repeat(32), rzp_order_id: "order_S", rzp_amount: 25000, ...over });
+const PLAIN_ORDER = { id: "order_S", entity: "order", amount: 25000, amount_paid: 25000, currency: "INR", status: "paid", notes: {} };
+
+section("a delivery that fails while applying the payment is retried, not swallowed");
+{
+  const env = envWith({ invoices: [SHARED()] });
+  env.DB._db.failPaidOnce = true;
+  const quiet = console.error; console.error = () => {};
+  let threw = false;
+  try { await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_retry" }); } catch { threw = true; }
+  console.error = quiet;
+  ok("the failure surfaces (a 5xx, so Razorpay retries)", threw);
+  ok("nothing was applied on the failed attempt", env.DB._db.invoices[0].status === "UNPAID" && env._sent.length === 0);
+  ok("the event is not left recorded as handled", !env.DB._db.webhook_events.some((e) => e.event_id === "evt_retry"), JSON.stringify(env.DB._db.webhook_events));
+
+  const [status, body] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_retry" }));
+  ok("Razorpay's retry of the SAME event id is processed, not called a duplicate", status === 200 && !body.duplicate, JSON.stringify(body));
+  ok("the invoice is now PAID", env.DB._db.invoices[0].status === "PAID");
+  ok("and the receipts went out once", env._sent.length === 2, String(env._sent.length));
+
+  const [, again] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_retry" }));
+  ok("a third delivery is a duplicate again, and silent", again.duplicate === true && env._sent.length === 2);
+}
+
+section("order.paid on a CANCELLED invoice is reported, never applied");
+{
+  const env = envWith({ invoices: [SHARED({ status: "VOID" })] });
+  const quiet = console.error; console.error = () => {};
+  const [status] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_V")), { eventId: "evt_void" }));
+  console.error = quiet;
+  ok("200 (nothing for Razorpay to retry)", status === 200, String(status));
+  ok("the invoice stays VOID", env.DB._db.invoices[0].status === "VOID", env.DB._db.invoices[0].status);
+  ok("the customer is sent no receipt", !env._sent.some((m) => /meena@/.test(JSON.stringify(m.to))) && env._wa.length === 0);
+  const alert = env._sent.find((m) => JSON.stringify(m.to).includes(OWNER.email));
+  ok("the owner is told to refund it, with the payment id", env._sent.length === 1 && /cancelled/i.test(alert?.subject || "") && alert.text.includes("pay_V"), JSON.stringify(env._sent.map((m) => m.subject)));
+}
+
+section("two events for one invoice: only the one that flips the row sends receipts");
+{
+  const env = envWith({ invoices: [SHARED()] });
+  // The row is settled by another event between this handler's read and its
+  // write - the copy it read still says UNPAID.
+  const db = env.DB, real = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    if (sql.replace(/\s+/g, " ").trim().startsWith("UPDATE invoices SET status='PAID'")) db._db.invoices[0].status = "PAID";
+    return real(sql);
+  };
+  const [status] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_race" }));
+  ok("200", status === 200, String(status));
+  ok("the loser sends nothing", env._sent.length === 0 && env._wa.length === 0, String(env._sent.length));
 }
 
 

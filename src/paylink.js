@@ -29,7 +29,7 @@
  * 50,000. Turnstile, when configured, stops bots reaching Razorpay at all.
  */
 
-import { json, bad, uid, now, randToken } from "./lib.js";
+import { json, bad, uid, now, randToken, jsonForScript } from "./lib.js";
 import { createOrder, publicKeyId, paymentsConfigured } from "./razorpay.js";
 import { toE164 } from "./wa.js";
 import { defaultBusiness } from "./business.js";
@@ -340,7 +340,7 @@ ${site ? `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" as
     try{ var r=await fetch('/api/pay/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
          o=await r.json(); if(!r.ok||!o.orderId) throw new Error(o.error||'Could not start the payment.'); }
     catch(err){ say(err.message||String(err),'err'); reset(); if(window.turnstile&&ts){try{turnstile.reset()}catch(_){}} return; }
-    var rzp=new Razorpay({key:o.keyId,order_id:o.orderId,amount:o.amount,currency:'INR',name:o.business||'${esc(bizName)}',
+    var rzp=new Razorpay({key:o.keyId,order_id:o.orderId,amount:o.amount,currency:'INR',name:o.business||${jsonForScript(bizName)},
       description:f.what.value.slice(0,80),prefill:o.prefill,notes:{ref:o.ref},
       modal:{ondismiss:function(){reset();say('')}},
       handler:function(resp){ btn.textContent='Paid ✓'; f.querySelectorAll('input,textarea').forEach(function(i){i.disabled=true});

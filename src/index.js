@@ -769,7 +769,9 @@ async function listInvoices(env, user) {
 function invoiceFields(b) {
   return {
     number: b.number || "", issue_date: b.issueDate || "", due_date: b.dueDate || "",
-    currency: b.currency || "₹", tax_mode: b.taxMode || "gst",
+    // A symbol or a short code. Rendering escapes it; the clamp just keeps a
+    // pasted paragraph out of every money column.
+    currency: String(b.currency || "₹").trim().slice(0, 8) || "₹", tax_mode: b.taxMode || "gst",
     tax_rate: +b.taxRate || 0, discount_pct: +b.discount || 0,
     shipping: +b.shipping || 0, shipping_mode: (b.shippingMode || "").slice(0, 60),
     // A fee, like shipping, not a line item. Snapshot with its label so a later
