@@ -82,7 +82,15 @@ export function parseCookies(req) {
   const h = req.headers.get("cookie") || "";
   h.split(";").forEach((p) => {
     const i = p.indexOf("=");
-    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+    if (i <= 0) return;
+    const raw = p.slice(i + 1).trim();
+    // A value that is not valid percent-encoding is kept as it came. The header
+    // carries every cookie on the parent domain, not just ours, and one stray
+    // "%" from another app used to throw here - a 500 on every /api/ call
+    // until that cookie expired.
+    let value = raw;
+    try { value = decodeURIComponent(raw); } catch { /* keep raw */ }
+    out[p.slice(0, i).trim()] = value;
   });
   return out;
 }
@@ -145,4 +153,23 @@ export function baseUrl(value, fallback = "") {
   let out = String(value || fallback || "");
   while (out.endsWith("/")) out = out.slice(0, -1);
   return out;
+}
+
+/* Is this state-changing request coming from our own pages?
+
+   The session cookie is SameSite=Lax, which stops a cross-SITE form post from
+   carrying it - but "site" is the registrable domain, so every other
+   *.aswincloud.com host is same-site, and SameSite does nothing between
+   those. Checking the Origin header closes that: a browser always sends it on
+   a cross-origin POST/PUT/DELETE and page script cannot forge it.
+
+   Neither header present means not a browser (curl, a script with a copied
+   cookie) - that is not the attack this guards against, so it passes. */
+export function sameOrigin(request, env, url) {
+  const origin = request.headers.get("origin");
+  if (origin) {
+    return origin === url.origin || origin === baseUrl(env.APP_BASE_URL);
+  }
+  const site = request.headers.get("sec-fetch-site");
+  return !site || site === "same-origin" || site === "none";
 }
