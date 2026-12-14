@@ -1,0 +1,23 @@
+# Response headers for the static app (everything under ./public), applied by
+# Workers Static Assets. Pages the Worker renders itself (/i/<token>, /u/<token>,
+# /pay, /api/*) get theirs in src/index.js - this file does not reach them.
+#
+# Content-Security-Policy, in plain words:
+#   - scripts: our own files, plus cdnjs for the two PDF libraries that
+#     public/js/export.js loads on demand (each pinned by an integrity hash).
+#     'unsafe-inline' stays because Cloudflare injects a small inline script
+#     into HTML at the edge (JavaScript detections); a static file cannot carry
+#     the per-request nonce that would let it be dropped.
+#   - styles/fonts: our stylesheet, Google Fonts, and the few inline style
+#     attributes the invoice renderer and html2canvas use.
+#   - images: own files, uploaded logos/signatures (data:), canvas exports
+#     (blob:), and a logo given as an https URL.
+#   - the API is same-origin, so connect-src is 'self'.
+#   - nothing may frame the app except itself, and no plugins, no <base>
+#     rewriting, no forms posting elsewhere.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=()
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'

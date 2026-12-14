@@ -88,9 +88,12 @@ function renderBizPicker(){
    Not while an existing invoice is open: that invoice was ISSUED by a business,
    the server will not let the business change on an edit, and quietly rewriting
    the letterhead in front of the user would be a lie about what is stored. */
-function applyBiz(id){
+function applyBiz(id, opts){
   const b = BIZ_LIST.find((x) => x.id === id);
   if(!b) return;
+  // defaults:false fills the letterhead only. Used when a saved invoice is
+  // opened: its currency, tax and discount are its own, not the business's.
+  const withDefaults = !(opts && opts.defaults === false) && !CURRENT_ID;
   ACTIVE_BIZ = id;
 
   BIZ_FIELDS.forEach(f => { $(f).value = b.biz[f] || ""; });
@@ -109,14 +112,26 @@ function applyBiz(id){
   syncVpaHint();
   syncBizHint();
 
-  // applyDefaults already refuses to renumber while an invoice is open.
-  applyDefaults(b.defaults || {});
+  // Never onto an open saved invoice: these are figures on a stored document,
+  // and the next Save would write the other business's tax rate and discount
+  // over them.
+  if(withDefaults) applyDefaults(b.defaults || {});
   renderBizPicker();
   applyInference();
   render();
 }
 
+/* A saved invoice keeps the business that issued it (see applyBiz), so the two
+   buttons that would switch business under it say so instead. */
+function bizSwitchBlocked(){
+  if(!CURRENT_ID) return false;
+  alert("A saved invoice is open, and it keeps the business that issued it.\n\n"+
+        "Press New first, then add or delete a business.");
+  return true;
+}
+
 async function createBizProfile(){
+  if(bizSwitchBlocked()) return;
   const name = (prompt("Name for the new business?") || "").trim();
   if(!name) return;
   try{
@@ -130,6 +145,7 @@ async function deleteBizProfile(){
   const b = activeBiz();
   if(!b) return;
   if(BIZ_LIST.length < 2) return;
+  if(bizSwitchBlocked()) return;
   if(!confirm(`Delete "${b.biz.bizName || "this business"}"?\n\n`+
               `Invoices already issued under it keep their details, so it can `+
               `only be deleted if it has none.`)) return;

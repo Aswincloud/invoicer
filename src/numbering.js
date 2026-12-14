@@ -11,7 +11,7 @@
 // Drawn from here by the dashboard (GET /api/invoices/next-number) and by the
 // /pay webhook (invoiceFromPaidOrder), so a receipt born from a payment is
 // indistinguishable from an invoice raised by hand.
-import { now } from "./lib.js";
+import { now, businessDate } from "./lib.js";
 
 export const cleanPrefix = (p) => String(p || "INV").replace(/[^\w-]/g, "").slice(0, 20) || "INV";
 
@@ -19,7 +19,7 @@ export const cleanPrefix = (p) => String(p || "INV").replace(/[^\w-]/g, "").slic
 // genuinely crowded for this year, and the caller should say so.
 export async function freeInvoiceNumber(env, userId, prefix) {
   const pre = cleanPrefix(prefix);
-  const year = new Date(now()).getUTCFullYear();
+  const year = businessDate(now(), env.BUSINESS_TIMEZONE).slice(0, 4);
   const { results } = await env.DB.prepare(
     "SELECT number FROM invoices WHERE user_id=? AND status <> 'VOID'"
   ).bind(userId).all();

@@ -165,6 +165,22 @@ import { amountsIn, hintMatches } from "../src/shipment.js";
     ["two-letter name never matches", hintMatches({ client_name: "Al", total: 0, biz_name: "" }, ["al"]), ""],
     ["short biller never matches",    hintMatches({ client_name: "", total: 0, biz_name: "Ab" }, ["ab"]), ""],
     ["order date is not an amount",   hintMatches({ client_name: "", total: 2026, biz_name: "" }, ["ordered on 19/9/2026"]), "amount"],
+    // The name is matched as whole words, never as letters found inside others.
+    ["a name inside another word is not the name", hintMatches({ client_name: "Ram K", total: 0 }, ["where is my program order"]), ""],
+    ["…nor assembled across two words",            hintMatches({ client_name: "Anand", total: 0 }, ["an and then"]), ""],
+    ["the short first name still matches as a word", hintMatches({ client_name: "Ram K", total: 0 }, ["this is Ram, where is it?"]), "name"],
+    ["full name typed without the space",          hintMatches(inv, ["VennilaR"]), "name"],
+    ["one billed word typed as two",               hintMatches({ client_name: "Senthilkumar", total: 0 }, ["Senthil Kumar here"]), "name"],
+    ["full name across punctuation",               hintMatches({ client_name: "Hitesh Ubhe", total: 0 }, ["name: hitesh, ubhe"]), "name"],
+    // The quoted invoice number is not evidence of knowing the amount.
+    ["the invoice's own number is not its amount", hintMatches({ client_name: "", total: 2026, number: "INV-AC-2026-5732" }, ["status of inv-ac-2026-5732 please"]), ""],
+    ["…but the amount beside it still counts",     hintMatches({ client_name: "", total: 2026, number: "INV-AC-2026-5732" }, ["INV-AC-2026-5732, I paid 2026"]), "amount"],
+    // One message cannot carry a list of guesses.
+    ["a spray of figures is not an amount",        hintMatches({ client_name: "", total: 700 }, ["100 200 300 400 500 600 700 800 900"]), ""],
+    ["…across several messages either",            hintMatches({ client_name: "", total: 700 }, ["100 200 300", "400 500 600", "700 800"]), ""],
+    ["an amount among a phone, a pincode and a date still matches",
+       hintMatches({ client_name: "", total: 1299.5 }, ["9876543210", "605001", "paid 1300 on 19/9"]), "amount"],
+    ["the same figure repeated is one candidate",  hintMatches({ client_name: "", total: 350 }, ["350", "350", "350", "350", "350", "350", "350 rupees"]), "amount"],
   ];
   console.log("\n— quoted-invoice verification —");
   let bad = 0;

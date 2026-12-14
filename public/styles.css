@@ -26,7 +26,10 @@ html[data-theme="light"]{
   --primary:#2f7d54; --primary-ink:#ffffff; --accent:#2f7d54;
   --bg:#e9ece8; --surface:#ffffff; --surface-2:#f3f5f1;
   --ink:#1a1f18; --muted:#5f6b5c; --line:#dbe0d8; --line-2:#e8ebe5;
-  --amber:#a9741a; --danger:#c1543a; --ring:#2f7d54;
+  /* amber and danger are text colours here (status badges, Delete, errors):
+     darkened from #a9741a / #c1543a, which were 3.7:1 and 4.2:1 on the
+     light input background - under the 4.5:1 that small text needs. */
+  --amber:#946312; --danger:#ad452d; --ring:#2f7d54;
   --shadow:0 12px 34px rgba(26,31,24,.10);
 }
 
@@ -48,6 +51,15 @@ body{font-family:var(--font-ui);font-size:14px;line-height:1.5;
   align-items:center;justify-content:center;background:var(--primary);
   color:var(--primary-ink);font-family:var(--font-mono);font-weight:600;font-size:17px}
 .actions{display:flex;gap:8px;align-items:center}
+/* Signed in, the bar holds up to a dozen buttons - about 1230px of them. Below
+   that they wrap onto a second row instead of running off the right edge,
+   where Download (the main action) could not be reached on a laptop-width
+   window. The bar's real height is published as --bar-h by init.js so the
+   sticky panes below clear it whether it is one row or two. */
+@media(max-width:1240px){
+  .actions{flex-wrap:wrap;justify-content:flex-end;flex:1 1 0;min-width:0}
+  .actions .btn{white-space:nowrap}
+}
 .who{font-family:var(--font-mono);font-size:12px;color:var(--muted);margin-right:4px;
   max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
@@ -91,6 +103,8 @@ body{font-family:var(--font-ui);font-size:14px;line-height:1.5;
 .layout{max-width:1280px;margin:0 auto;padding:24px;display:grid;
   grid-template-columns:412px 1fr;gap:26px;align-items:start}
 @media(max-width:960px){.layout{grid-template-columns:1fr}}
+/* The single-column rules for the two panes live further down, after the
+   rules they override - search "one column, one scrollbar". */
 
 /* ── Form ───────────────────────────────────────────────────────── */
 .form{display:flex;flex-direction:column;gap:13px}
@@ -133,8 +147,12 @@ input,textarea,select{font-family:var(--font-ui);font-size:13.5px;color:var(--in
   background:var(--surface-2);transition:border-color .15s,box-shadow .15s}
 /* figures line up like a ledger */
 input[type=number],#invNo,.item .a{font-family:var(--font-mono);font-size:13px}
-input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--muted) 65%,transparent);
+/* Placeholders are the only hint several fields have of their format, so they
+   have to be readable: 65% of muted was 3.2:1 (dark) and 2.6:1 (light). They
+   still sit far below typed text, which is --ink at 14:1. */
+input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--muted) 90%,transparent);
   font-family:var(--font-ui)}
+html[data-theme="light"] input::placeholder,html[data-theme="light"] textarea::placeholder{color:var(--muted)}
 input:focus,textarea:focus,select:focus{outline:none;border-color:var(--ring);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 20%,transparent)}
 textarea{resize:vertical}
@@ -184,16 +202,17 @@ textarea{resize:vertical}
    independently — edit a line item at the bottom of the form while watching the
    totals at the bottom of the sheet.
 
-   86px clears the sticky topbar; the extra 24 is the layout's own padding. */
-.preview-wrap{position:sticky;top:86px;
-  max-height:calc(100vh - 86px - 24px);overflow-y:auto;
+   --bar-h is the sticky topbar's measured height (init.js; one row is 62px,
+   the fallback); the extra 24 is the layout's own padding. */
+.preview-wrap{position:sticky;top:calc(var(--bar-h,62px) + 24px);
+  max-height:calc(100vh - var(--bar-h,62px) - 48px);overflow-y:auto;
   /* No horizontal scrollbar: the sheet is fluid, and one appearing means
      something inside it has overflowed, which should be fixed there. */
   overflow-x:hidden;
   scrollbar-width:thin}
 
 /* The form pane gets the same treatment, so neither drags the other. */
-.form{max-height:calc(100vh - 86px - 24px);overflow-y:auto;overflow-x:hidden;
+.form{max-height:calc(100vh - var(--bar-h,62px) - 48px);overflow-y:auto;overflow-x:hidden;
   scrollbar-width:thin;
   /* Room so the last field is not flush against the scroll edge. */
   padding-right:4px}
@@ -309,6 +328,9 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
 .modal-scrim[hidden]{display:none}
 .modal{background:var(--surface);border:1px solid var(--line);border-radius:16px;
   box-shadow:var(--shadow);width:100%;max-width:392px;padding:26px 24px;
+  /* Never taller than the screen: the WhatsApp dialog with a long preview ran
+     off a phone's viewport and took its Send button with it. */
+  max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow-y:auto;
   animation:pop .18s ease-out}
 @keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
 .modal h3{font-family:var(--font-display);font-size:19px;font-weight:700;
@@ -441,6 +463,16 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
   .form{max-height:none;overflow:visible;padding-right:0}
 }
 
+/* One column, one scrollbar. The layout stacks at 960px, but the panes only
+   stopped scrolling on their own at 640px - so on a tablet, or a narrow
+   desktop window, the form and the sheet were two viewport-tall scroll boxes
+   stacked on top of each other. Placed here so it follows the rules it
+   overrides. */
+@media(max-width:960px){
+  .preview-wrap{position:static;max-height:none;overflow:visible}
+  .form{max-height:none;overflow:visible;padding-right:0}
+}
+
 /* ── Print ──────────────────────────────────────────────────────── */
 @media print{
   @page{size:A4;margin:12mm}
@@ -460,7 +492,7 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
 .wa-preview{white-space:pre-wrap;background:#e7ffdb;color:#111;border-radius:12px;padding:12px 14px;
   margin:12px 0 6px;font-size:14px;line-height:1.45;border:1px solid #cfe9c3;min-height:48px}
 :root[data-theme="dark"] .wa-preview{background:#1f3a2a;color:#e8f5e8;border-color:#2c5a3c}
-.wa-preview.pending{color:var(--muted);font-style:italic;background:var(--surface-2);border-color:var(--border)}
+.wa-preview.pending{color:var(--muted);font-style:italic;background:var(--surface-2);border-color:var(--line)}
 .wa-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 
 /* Inline text buttons, e.g. the delay notice quick fills. */

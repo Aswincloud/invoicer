@@ -1,7 +1,7 @@
 // Invoicer Worker — static assets (via ASSETS binding) + /api/* backend.
 import {
   json, bad, uid, randToken, now, sign, unsign, parseCookies, cookie,
-  sendEmail, isEmail, baseUrl } from "./lib.js";
+  sendEmail, isEmail, baseUrl, sameOrigin } from "./lib.js";
 import { renderInvoiceEmail, computeTotals, balanceOf, logoAttachment, qrAttachment,
          signAttachment, payQrAttachment } from "./invoice-html.js";
 import { providersResponse, oauthStart, oauthCallback } from "./oauth-routes.js";
@@ -33,6 +33,14 @@ import {
 
 const SESSION_COOKIE = "inv_session";
 const TOKEN_TTL = 15 * 60 * 1000;          // magic link valid 15 min
+// Sign-in links are emails this deployment pays for and sends under its own
+// domain to whatever address the caller types. Without a ceiling the form is a
+// free way to flood a stranger's inbox and burn the Resend quota that invoice
+// emails share. Per address: 3 live links is already more than a person needs.
+// Across all addresses: far above real use (a handful of sign-ins a day), and
+// low enough that a script cannot empty the quota. OAuth sign-in is unaffected.
+const LINKS_PER_EMAIL = 3;                  // per TOKEN_TTL window
+const LINKS_GLOBAL = 40;                    // per hour, all addresses
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 export default {
@@ -44,6 +52,7 @@ export default {
     // Also raise any /pay payment whose Razorpay webhook never arrived. See
     // sweepPayLinks in src/pay.js; it never throws.
     ctx.waitUntil(sweepPayLinks(env));
+    ctx.waitUntil(sweepAuth(env));
   },
 
   // `ctx` is threaded through for the Razorpay webhook: Razorpay times out at
@@ -51,41 +60,91 @@ export default {
   // response rather than inside it.
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/api/")) {
-      try { return await api(request, env, url, ctx); }
-      catch (e) { return bad("server error: " + (e?.message || e), 500); }
-    }
-
-    // Public invoice link. Above the assets fallback, which would 404 it — there
-    // is no /i/<token> file, the page is rendered from the database.
-    // The public "pay me" page. No token: anyone with the link may open it, and
-    // nothing is written until Razorpay confirms a payment - see src/paylink.js.
-    if ((url.pathname === "/pay" || url.pathname === "/pay/") && request.method === "GET") {
-      try { return await payLinkPage(env); }
-      catch (e) { return bad("server error: " + (e?.message || e), 500); }
-    }
-
-    // Pay by UPI: the second button on a WhatsApp payment request. Same token as
-    // /i/<token>; see upiPage in src/pay.js.
-    const upi = url.pathname.match(/^\/u\/([0-9a-f]{32})\/?$/);
-    if (upi && request.method === "GET") {
-      try { return await upiPage(env, upi[1], request); }
-      catch (e) { return bad("server error: " + (e?.message || e), 500); }
-    }
-
-    const share = url.pathname.match(/^\/i\/([^/]+?)(\/logo|\.pdf)?\/?$/);
-    if (share && request.method === "GET") {
-      try {
-        if (share[2] === "/logo") return await shareLogo(env, share[1]);
-        if (share[2] === ".pdf")  return await sharePdf(env, share[1]);
-        return await sharePage(env, share[1]);
-      } catch (e) { return bad("server error: " + (e?.message || e), 500); }
-    }
-
-    // everything else → static assets
-    return env.ASSETS.fetch(request);
+    const res = await route(request, env, ctx, url);
+    // Static files carry their headers from public/_headers; only what this
+    // Worker produced itself is dressed here.
+    return res === ASSET ? env.ASSETS.fetch(request) : withSecurityHeaders(res, url.pathname.startsWith("/api/"));
   },
 };
+
+// Returned by route() for "not mine": the request goes to the static assets
+// untouched, so their caching, ETags and 304s behave exactly as before.
+const ASSET = Symbol("asset");
+
+async function route(request, env, ctx, url) {
+  if (url.pathname.startsWith("/api/")) {
+    try { return await api(request, env, url, ctx); }
+    catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // The public "pay me" page. No token: anyone with the link may open it, and
+  // nothing is written until Razorpay confirms a payment - see src/paylink.js.
+  if ((url.pathname === "/pay" || url.pathname === "/pay/") && request.method === "GET") {
+    try { return await payLinkPage(env); }
+    catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // Pay by UPI: the second button on a WhatsApp payment request. Same token as
+  // /i/<token>; see upiPage in src/pay.js.
+  const upi = url.pathname.match(/^\/u\/([0-9a-f]{32})\/?$/);
+  if (upi && request.method === "GET") {
+    try { return await upiPage(env, upi[1], request); }
+    catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // Public invoice link. Above the assets fallback, which would 404 it — there
+  // is no /i/<token> file, the page is rendered from the database.
+  const share = url.pathname.match(/^\/i\/([^/]+?)(\/logo|\.pdf)?\/?$/);
+  if (share && request.method === "GET") {
+    try {
+      if (share[2] === "/logo") return await shareLogo(env, share[1]);
+      if (share[2] === ".pdf")  return await sharePdf(env, share[1]);
+      return await sharePage(env, share[1]);
+    } catch (e) { return serverError(e, url.pathname); }
+  }
+
+  // everything else → static assets
+  return ASSET;
+}
+
+/* Headers every response this Worker builds should carry, added in one place
+   so a new route cannot forget them. Nothing a handler set is overwritten.
+
+   - nosniff: a response is only ever what its content-type says.
+   - Referrer-Policy: /i/<token> and /u/<token> have their credential in the
+     URL; other sites get the origin at most, never the path.
+   - Framing: these pages take payments and the API acts on a session, so
+     neither may be drawn inside another site's page.
+   - base-uri / object-src: cheap closures of two injection routes. There is
+     deliberately no script-src here: the pay pages run inline scripts with
+     the invoice baked in, and Razorpay Checkout and Turnstile load their own.
+   - API answers are per-account and must never be stored by a cache or
+     replayed from one; a handler that wants caching (auth/providers) says so
+     itself and is left alone. */
+function withSecurityHeaders(res, isApi) {
+  let out = res;
+  // A Response that came back from fetch() has immutable headers; copy it.
+  try { out.headers.set("x-content-type-options", "nosniff"); }
+  catch { out = new Response(res.body, res); out.headers.set("x-content-type-options", "nosniff"); }
+  const h = out.headers;
+  const add = (k, v) => { if (!h.has(k)) h.set(k, v); };
+  add("referrer-policy", "strict-origin-when-cross-origin");
+  add("x-frame-options", "SAMEORIGIN");
+  add("content-security-policy", "frame-ancestors 'self'; base-uri 'self'; object-src 'none'");
+  if (isApi) add("cache-control", "no-store");
+  return out;
+}
+
+/* An unexpected throw. The detail goes to the Worker log (observability is on,
+   see wrangler.toml) and NOT to the caller: these messages are D1 and runtime
+   internals - table and column names, constraint text - and several of the
+   routes that can throw are public. The path is logged without its query, and
+   with any share token masked, so the log holds no credentials either. */
+function serverError(e, path) {
+  const where = String(path || "").replace(/[0-9a-f]{32}/g, "<token>");
+  console.error("unhandled error", where, e?.stack || String(e?.message || e));
+  return bad("server error", 500);
+}
 
 // ── auth helpers ─────────────────────────────────────────────────
 // One session-signing key for BOTH magic-link and broker OAuth, so a session
@@ -158,6 +217,13 @@ async function api(request, env, url, ctx) {
     return shareStatus(env, pm[1]);
   if ((pm = p.match(/^\/api\/pay\/([^/]+)\/verify$/)) && m === "POST")
     return verifyPayCallback(env, pm[1], body);
+
+  // Everything from here down either reads the session cookie or (auth/request)
+  // sends an email on the caller's say-so, so a write must come from our own
+  // origin. The routes above are exempt on purpose: they are authorised by a
+  // signature or a share token, never by a cookie. See sameOrigin.
+  if (m !== "GET" && m !== "HEAD" && !sameOrigin(request, env, url))
+    return bad("cross-origin request refused", 403);
 
   // --- public auth endpoints ---
   if (p === "/api/auth/request" && m === "POST") return authRequest(env, body);
@@ -516,8 +582,17 @@ async function authRequest(env, body) {
   const email = (body.email || "").trim().toLowerCase();
   if (!isEmail(email)) return bad("valid email required");
 
-  const token = randToken(32);
   const t = now();
+  const recent = await env.DB.prepare(
+    `SELECT COALESCE(SUM(email = ? AND created_at > ?), 0) AS mine, COUNT(*) AS everyone
+       FROM login_tokens WHERE created_at > ?`
+  ).bind(email, t - TOKEN_TTL, t - 60 * 60 * 1000).first();
+  if (recent && (recent.mine >= LINKS_PER_EMAIL || recent.everyone >= LINKS_GLOBAL)) {
+    return json({ error: "Too many sign-in links requested. Use the one already in your inbox, or try again in a few minutes." },
+                429, { "retry-after": "900" });
+  }
+
+  const token = randToken(32);
   await env.DB.prepare(
     "INSERT INTO login_tokens (token,email,created_at,expires_at) VALUES (?,?,?,?)"
   ).bind(token, email, t, t + TOKEN_TTL).run();
@@ -535,7 +610,13 @@ async function authRequest(env, body) {
       <p style="color:#6b7280;font-size:12px">If the button doesn't work, paste this URL:<br>${link}</p>
       <p style="color:#9ca3af;font-size:11px">Didn't request this? You can safely ignore it.</p></div>`,
   });
-  if (!res.ok) return bad("could not send email: " + (res.error || res.status), 502);
+  if (!res.ok) {
+    // No email went out, so this attempt must not count against the address:
+    // three failed sends would otherwise lock it out for 15 minutes with a
+    // message pointing at a link that was never delivered.
+    await env.DB.prepare("DELETE FROM login_tokens WHERE token=?").bind(token).run().catch(() => {});
+    return bad("could not send email: " + (res.error || res.status), 502);
+  }
   return json({ ok: true, message: "Check your email for the sign-in link." });
 }
 
@@ -548,8 +629,13 @@ async function authVerify(env, url) {
   if (!row || row.used_at || row.expires_at < now())
     return redirect("/?auth=invalid");
 
-  await env.DB.prepare("UPDATE login_tokens SET used_at=? WHERE token=?")
-    .bind(now(), token).run();
+  // Claimed in one statement, and only the request that actually flipped the
+  // row goes on. Read-then-write let two requests racing on the same link both
+  // pass the check above and each mint a session from a "single-use" token.
+  const claim = await env.DB.prepare(
+    "UPDATE login_tokens SET used_at=? WHERE token=? AND used_at IS NULL"
+  ).bind(now(), token).run();
+  if (!claim.meta?.changes) return redirect("/?auth=invalid");
 
   // find or create user (case-insensitive match; row.email is already lowercased
   // at request time, and OAuth lowercases too — so both methods share one row).
@@ -577,6 +663,22 @@ async function authVerify(env, url) {
       "Set-Cookie": cookie(SESSION_COOKIE, signed, { maxAge: SESSION_TTL / 1000 }),
     },
   });
+}
+
+/* Drop sign-in rows that can never be used again. Nothing else removes them:
+   an expired session only stops validating, and a spent or lapsed magic link
+   just sits there. Links are kept a day past expiry so the request ceilings in
+   authRequest still see the hour they count over. Never throws. */
+async function sweepAuth(env) {
+  try {
+    const t = now();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t),
+      env.DB.prepare("DELETE FROM login_tokens WHERE expires_at < ?").bind(t - 24 * 60 * 60 * 1000),
+    ]);
+  } catch (e) {
+    console.error("sweepAuth failed", String(e?.message || e));
+  }
 }
 
 async function authLogout(request, env) {
@@ -712,7 +814,9 @@ async function listInvoices(env, user) {
 function invoiceFields(b) {
   return {
     number: b.number || "", issue_date: b.issueDate || "", due_date: b.dueDate || "",
-    currency: b.currency || "₹", tax_mode: b.taxMode || "gst",
+    // A symbol or a short code. Rendering escapes it; the clamp just keeps a
+    // pasted paragraph out of every money column.
+    currency: String(b.currency || "₹").trim().slice(0, 8) || "₹", tax_mode: b.taxMode || "gst",
     tax_rate: +b.taxRate || 0, discount_pct: +b.discount || 0,
     shipping: +b.shipping || 0, shipping_mode: (b.shippingMode || "").slice(0, 60),
     // A fee, like shipping, not a line item. Snapshot with its label so a later

@@ -63,15 +63,19 @@ async function openAuthModal(){
     const id = typeof p==="string" ? p : p.id;
     const name = (typeof p==="object" && p.name) ? ("Continue with "+p.name) : (PROVIDER_LABEL[id]||id);
     const a=document.createElement("a");
-    a.className="btn"; a.href="/api/auth/oauth/"+id;
-    a.innerHTML=(PROVIDER_SVG[id]||"")+"<span>"+name+"</span>";
+    a.className="btn"; a.href="/api/auth/oauth/"+encodeURIComponent(id);
+    // The icon is one of our own constants; the label comes from the auth
+    // broker's JSON, so it goes in as text, never as markup.
+    a.innerHTML=(Object.prototype.hasOwnProperty.call(PROVIDER_SVG,id) ? PROVIDER_SVG[id] : "");
+    const label=document.createElement("span"); label.textContent=name; a.appendChild(label);
     box.appendChild(a);
   });
   $("ssoDivider").hidden = provs.length===0;
   // Prefill the LOGIN email (the identity you sign in as), NOT the business
   // email printed on invoices — they're different. Use the last email you
   // logged in with, remembered locally.
-  $("magicEmail").value = (ME && ME.email) || localStorage.getItem(LOGIN_EMAIL_KEY) || "";
+  let last=""; try{ last=localStorage.getItem(LOGIN_EMAIL_KEY)||""; }catch(e){}   // storage can be blocked
+  $("magicEmail").value = (ME && ME.email) || last;
   $("authModal").hidden=false;
   setTimeout(()=>$("magicEmail").focus(),50);
 }
@@ -141,7 +145,9 @@ function wireBackend(){
     try{
       const r = await persistInvoice();
       if($("status").value === "PAID") LOCKED_PAID = { ref: cleanUpiRef($("upiRef").value) || "", rzp: false };
-      alert("Saved ✓  (total "+$("currency").value+" "+r.total+")");
+      // Two decimals, grouped like the sheet: with round-off unticked the raw
+      // number read "total ₹ 70.7646".
+      alert("Saved ✓  (total "+invAmt($("currency").value, r.total)+")");
       render();   // a PUT can change nothing visible, but the status may have
     }catch(e){
       // The server refuses a paid invoice with a 409 and an explanation; show
@@ -341,9 +347,12 @@ function wireBackend(){
   };
 
   const q=new URLSearchParams(location.search).get("auth");
-  if(q==="ok") history.replaceState({},"","/");
-  else if(q && q.startsWith("oauth_")) alert("Sign-in failed: "+q.replace("oauth_","OAuth "));
-  else if(q==="invalid") alert("That sign-in link was invalid or expired.");
+  // Whatever the outcome, take it out of the address bar first - left there,
+  // a failed sign-in showed its alert again on every reload.
+  if(q) history.replaceState({},"","/");
+  if(q && q.startsWith("oauth_")) alert("Sign-in failed: "+q.replace("oauth_","OAuth "));
+  else if(q==="invalid") alert("That sign-in link was invalid or expired. Request a new one.");
+  else if(q==="config") alert("That sign-in method is not set up on this site.");
   refreshMe();
 }
 document.addEventListener("DOMContentLoaded", wireBackend);

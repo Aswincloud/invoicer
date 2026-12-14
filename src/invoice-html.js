@@ -11,9 +11,21 @@ import { payQrText, payeeFromPayload } from "./upi.js";
 export const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+// Returns HTML: every caller drops the result straight into the template, and
+// the symbol is whatever was saved on the invoice - free text, not one of the
+// dropdown's five. It was the one invoice field that reached the page and the
+// email unescaped.
 function money(cur, n) {
-  return (cur ? cur + " " : "") + plain(cur, n);
+  return (cur ? esc(cur) + " " : "") + plain(cur, n);
 }
+
+// The shop link is printed as a QR whatever it says, but only becomes a
+// clickable link when it is a web address. Escaping alone does not make an
+// href safe: the scheme decides what a click does.
+const webUrl = (u) => {
+  const s = String(u || "").trim().toLowerCase();
+  return s.startsWith("https://") || s.startsWith("http://");
+};
 
 // The same figure without the currency symbol — for the Rate column, which sits
 // directly beside Amount. Rate used to be a bare toFixed(2), so "1200.00" was
@@ -546,7 +558,9 @@ export function renderInvoiceEmail(inv, items, opts = {}) {
          <td valign="middle">
            <div style="text-transform:uppercase;font-size:9.5px;letter-spacing:1.4px;color:${SOFT};font-weight:700">Order online</div>
            <div style="font-size:11.5px;color:${INK};margin-top:3px">${esc(String(inv.qr_caption || "").trim() || "Scan for more products & order online")}</div>
-           <a href="${esc(inv.qr_url)}" style="font-size:11px;color:${GREEN};word-break:break-all">${esc(inv.qr_url)}</a>
+           ${webUrl(inv.qr_url)
+             ? `<a href="${esc(String(inv.qr_url).trim())}" style="font-size:11px;color:${GREEN};word-break:break-all">${esc(inv.qr_url)}</a>`
+             : `<span style="font-size:11px;color:${GREEN};word-break:break-all">${esc(inv.qr_url)}</span>`}
          </td></tr>
        </table>`
     : "";

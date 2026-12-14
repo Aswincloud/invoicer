@@ -27,7 +27,7 @@
 // the feature — so the token is the only thing standing in for a session, and it
 // is never derived from anything the owner exposes elsewhere.
 
-import { json, bad, now, randToken, sendEmail, baseUrl } from "./lib.js";
+import { json, bad, now, randToken, sendEmail, baseUrl, jsonForScript } from "./lib.js";
 import { computeTotals, balanceOf, renderInvoiceEmail, esc, fmtDate } from "./invoice-html.js";
 import { renderInvoicePdf } from "./invoice-pdf.js";
 import { BIZ_SELECT, BIZ_JOIN } from "./business.js";
@@ -341,27 +341,6 @@ function notFoundPage() {
                               "x-robots-tag": "noindex, nofollow" } });
 }
 
-/* JSON safe to embed inside a <script> block.
-
-   JSON.stringify escapes quotes but NOT the two-character sequence `</`, so a
-   value containing `</script>` closes the block early and everything after it
-   is parsed as HTML — arbitrary script execution on this page.
-
-   That is reachable by someone who is not the invoice owner: client_name on a
-   shop-raised invoice is whatever the customer typed at checkout (ingest.js
-   maps it straight from `customer.name`). Escaping `<` as < is the fix —
-   JSON.parse and the JS parser both read it back as `<`, so the value is
-   unchanged, but the HTML tokeniser never sees a tag.
-
-   U+2028/U+2029 are legal in JSON strings and were illegal in JS string
-   literals before ES2019; escaped too, since this is pasted into source. */
-function jsonForScript(value) {
-  return JSON.stringify(value)
-    .replace(/</g, "\\u003c")
-    .replace(/[\u2028\u2029]/g, (c) =>
-      (c === "\u2028" ? "\\u2028" : "\\u2029"));
-}
-
 // The page's own script. Kept as a string rather than a static asset because the
 // token and invoice details are baked in, and a static file would have to fetch
 // them separately anyway.
@@ -618,18 +597,49 @@ export async function razorpayWebhook(request, env, ctx) {
     if (ins.meta?.changes === 0) return json({ ok: true, duplicate: true });
   }
 
-  if (eventType === "order.paid") {
-    await handleOrderPaid(env, ctx, evt, eventId);
-  } else if (eventType === "qr_code.credited") {
-    await handleQrCredited(env, ctx, evt, eventId);
-  } else if (eventType === "payment.failed") {
-    const p = evt?.payload?.payment?.entity || {};
-    console.warn("payment failed", p.order_id, p.error_description || "");
+  try {
+    if (eventType === "order.paid") {
+      await handleOrderPaid(env, ctx, evt, eventId);
+    } else if (eventType === "qr_code.credited") {
+      await handleQrCredited(env, ctx, evt, eventId);
+    } else if (eventType === "payment.failed") {
+      const p = evt?.payload?.payment?.entity || {};
+      console.warn("payment failed", p.order_id, p.error_description || "");
+    }
+  } catch (e) {
+    // The event was recorded above, before the work. Leaving that row behind
+    // when the work fails turns Razorpay's retry into a "duplicate" that is
+    // acknowledged and skipped - the payment would never be applied, and for
+    // an ordinary invoice nothing else comes back for it. Forget the event so
+    // the retry is handled as the first delivery it effectively is. Safe to
+    // repeat: both handlers check the invoice's own state before acting. What
+    // it recovers is a failure BEFORE the payment was recorded; nothing after
+    // that point is allowed to throw (see noteEventInvoice).
+    if (eventId) {
+      await env.DB.prepare("DELETE FROM webhook_events WHERE event_id=?").bind(eventId).run()
+        .catch((e2) => console.error("could not release webhook event", eventId, String(e2?.message || e2)));
+    }
+    console.error("webhook handler failed, event released for retry", eventType, eventId, String(e?.message || e));
+    throw e;
   }
 
   // Razorpay times out at ~5s, so return immediately; the emails go out in the
   // background via ctx.waitUntil.
   return json({ ok: true });
+}
+
+/* Which invoice an event touched - bookkeeping for whoever reads the table
+   later, nothing more. It must never be able to fail a delivery: in the paths
+   below it runs AFTER the payment is recorded and BEFORE the receipts are
+   scheduled, so a throw here would release the event, and the retry would find
+   the invoice already paid and send nobody anything. */
+async function noteEventInvoice(env, eventId, invoiceId) {
+  if (!eventId) return;
+  try {
+    await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?").bind(invoiceId, eventId).run();
+  } catch (e) {
+    console.error("could not note the invoice on a webhook event", eventId, String(e?.message || e));
+  }
 }
 
 async function handleOrderPaid(env, ctx, evt, eventId) {
@@ -652,10 +662,7 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
     const made = await invoiceFromPaidOrder(env, rzpOrder, payment);
     if (!made?.inv) return;
     inv = made.inv;
-    if (eventId) {
-      await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?")
-        .bind(inv.id, eventId).run();
-    }
+    await noteEventInvoice(env, eventId, inv.id);
     // Only an invoice THIS event raised is notified. An existing one means a
     // second event id, or the owner's reconcile, got there first and has already
     // sent the receipts; sending again would be the double-receipt bug.
@@ -688,17 +695,32 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
     return;
   }
 
+  // Cancelled after the pay link went out, and paid anyway from a Checkout
+  // that was already open. The money is real but the invoice is not: flipping
+  // VOID to PAID would bring a cancelled document back to life and send the
+  // customer a receipt for it. Left as it is and reported, exactly as the UPI
+  // path does (handleQrCredited).
+  if (String(inv.status || "").toUpperCase() === "VOID") {
+    await alertUnexpectedPayment(env, ctx, inv, payment, "card/Checkout");
+    return;
+  }
+
   const paidAt = Number(payment.created_at) ? Number(payment.created_at) * 1000 : now();
 
-  await env.DB.prepare(
+  // Guarded on the row's state NOW, not the copy read above: order.paid and
+  // qr_code.credited for one invoice can arrive together, and only the event
+  // that actually flips the row sends the receipts.
+  const upd = await env.DB.prepare(
     `UPDATE invoices SET status='PAID', paid_at=?, rzp_payment_id=COALESCE(rzp_payment_id,?),
-            paid_via=COALESCE(paid_via,'checkout'), updated_at=? WHERE id=?`
+            paid_via=COALESCE(paid_via,'checkout'), updated_at=?
+      WHERE id=? AND status NOT IN ('PAID','VOID')`
   ).bind(paidAt, payment.id || null, now(), inv.id).run();
-
-  if (eventId) {
-    await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?")
-      .bind(inv.id, eventId).run();
+  if (upd.meta && upd.meta.changes === 0) {
+    console.log("order.paid lost the race to another event", inv.id);
+    return;
   }
+
+  await noteEventInvoice(env, eventId, inv.id);
 
   // Paid by card/Checkout: close the invoice's UPI QR, if one was minted, so the
   // customer cannot pay the same invoice a second time from the UPI button.
@@ -755,9 +777,7 @@ async function handleQrCredited(env, ctx, evt, eventId) {
   ).bind(qr.id).first();
   if (!inv) { console.log("qr_code.credited for a QR Invoicer does not own", qr.id); return; }
 
-  if (eventId) {
-    await env.DB.prepare("UPDATE webhook_events SET invoice_id=? WHERE event_id=?").bind(inv.id, eventId).run();
-  }
+  await noteEventInvoice(env, eventId, inv.id);
 
   const got = Number(payment.amount) || 0;
   // The same payment reported again under another event id: already applied.

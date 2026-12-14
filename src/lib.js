@@ -82,7 +82,15 @@ export function parseCookies(req) {
   const h = req.headers.get("cookie") || "";
   h.split(";").forEach((p) => {
     const i = p.indexOf("=");
-    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+    if (i <= 0) return;
+    const raw = p.slice(i + 1).trim();
+    // A value that is not valid percent-encoding is kept as it came. The header
+    // carries every cookie on the parent domain, not just ours, and one stray
+    // "%" from another app used to throw here - a 500 on every /api/ call
+    // until that cookie expired.
+    let value = raw;
+    try { value = decodeURIComponent(raw); } catch { /* keep raw */ }
+    out[p.slice(0, i).trim()] = value;
   });
   return out;
 }
@@ -145,4 +153,66 @@ export function baseUrl(value, fallback = "") {
   let out = String(value || fallback || "");
   while (out.endsWith("/")) out = out.slice(0, -1);
   return out;
+}
+
+/* The calendar date, "YYYY-MM-DD", at the business - not in UTC.
+
+   A Worker's clock is UTC, and a date taken from toISOString() is the UTC
+   date: every payment between midnight and 05:30 in India was written onto its
+   invoice as the day before, and one in the small hours of 1 April or
+   1 January landed in the previous financial or calendar year - on a document
+   whose date is what the tax return is filed from. The zone is the business's,
+   whoever the customer is; BUSINESS_TIMEZONE overrides it for a deployment
+   outside India. An unknown zone name falls back rather than throwing. */
+const DEFAULT_TZ = "Asia/Kolkata";
+export function businessDate(ms, tz) {
+  const at = new Date(Number(ms) || Date.now());
+  const read = (zone) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(at).map((x) => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day}`;
+  };
+  try { return read(String(tz || "").trim() || DEFAULT_TZ); }
+  catch { return read(DEFAULT_TZ); }
+}
+
+/* Is this state-changing request coming from our own pages?
+
+   The session cookie is SameSite=Lax, which stops a cross-SITE form post from
+   carrying it - but "site" is the registrable domain, so every other
+   *.aswincloud.com host is same-site, and SameSite does nothing between
+   those. Checking the Origin header closes that: a browser always sends it on
+   a cross-origin POST/PUT/DELETE and page script cannot forge it.
+
+   Neither header present means not a browser (curl, a script with a copied
+   cookie) - that is not the attack this guards against, so it passes. */
+export function sameOrigin(request, env, url) {
+  const origin = request.headers.get("origin");
+  if (origin) {
+    return origin === url.origin || origin === baseUrl(env.APP_BASE_URL);
+  }
+  const site = request.headers.get("sec-fetch-site");
+  return !site || site === "same-origin" || site === "none";
+}
+
+/* JSON safe to embed inside a <script> block.
+
+   JSON.stringify escapes quotes but NOT the two-character sequence `</`, so a
+   value containing `</script>` closes the block early and everything after it
+   is parsed as HTML — arbitrary script execution on this page.
+
+   That is reachable by someone who is not the invoice owner: client_name on a
+   shop-raised invoice is whatever the customer typed at checkout (ingest.js
+   maps it straight from `customer.name`). Escaping `<` as < is the fix —
+   JSON.parse and the JS parser both read it back as `<`, so the value is
+   unchanged, but the HTML tokeniser never sees a tag.
+
+   U+2028/U+2029 are legal in JSON strings and were illegal in JS string
+   literals before ES2019; escaped too, since this is pasted into source. */
+export function jsonForScript(value) {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/[\u2028\u2029]/g, (c) =>
+      (c === "\u2028" ? "\\u2028" : "\\u2029"));
 }

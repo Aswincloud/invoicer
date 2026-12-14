@@ -23,7 +23,7 @@
 // own: HMAC-SHA256 over the raw body, plus a timestamp replay window. Without
 // that it is an open "email anyone an invoice from Aswin's business" endpoint.
 
-import { json, bad, uid, now, sendEmail, hmacHex, timingSafeEqualHex, randToken, baseUrl } from "./lib.js";
+import { json, bad, uid, now, sendEmail, hmacHex, timingSafeEqualHex, randToken, baseUrl, businessDate } from "./lib.js";
 import { waConfigured, toE164, buildPaidMessage, templateKindFor, sendTemplate, buildPendingPaymentMessage, buildComebackMessage } from "./wa.js";
 import { shopCourier, normalizeAwb, buildShippedMessage, buildDeliveredMessage, buildShippedTogetherMessage } from "./shipment.js";
 import { renderInvoiceEmail, computeTotals, logoAttachment, qrAttachment,
@@ -137,7 +137,7 @@ export async function ingestOrder(request, env) {
     return json({ error: "invoicing is not configured" }, 503);
   }
 
-  const built = buildInvoice(b, receipt, user);
+  const built = buildInvoice(b, receipt, user, env.BUSINESS_TIMEZONE);
   if (built.error) return bad(built.error, 400);
   const { inv, items, total } = built;
 
@@ -477,7 +477,7 @@ export async function ingestShipmentCombined(request, env) {
 //
 // Exported for testing: this is where the money is, and it is worth asserting
 // against directly rather than only through the HTTP layer.
-export function buildInvoice(b, receipt, user) {
+export function buildInvoice(b, receipt, user, tz) {
   const rawItems = Array.isArray(b?.items) ? b.items : [];
   if (!rawItems.length) return { error: "order has no items" };
 
@@ -523,10 +523,11 @@ export function buildInvoice(b, receipt, user) {
   // issuance: random numbers collide, and a document about money should not be
   // able to.
   const bare = receipt.replace(/^AP-/, "");
-  const year = new Date(Number(b?.paid_at) || now()).getFullYear();
+  // The date and the year are the BUSINESS's calendar, not UTC - see businessDate.
+  const issueDate = businessDate(Number(b?.paid_at) || now(), tz);
+  const year = issueDate.slice(0, 4);
   const number = `AP-${year}-${bare}`.toUpperCase();
 
-  const issueDate = new Date(Number(b?.paid_at) || now()).toISOString().slice(0, 10);
 
   const inv = {
     number,
