@@ -6,7 +6,7 @@ import { renderInvoiceEmail, computeTotals, balanceOf, logoAttachment, qrAttachm
          signAttachment, payQrAttachment } from "./invoice-html.js";
 import { providersResponse, oauthStart, oauthCallback } from "./oauth-routes.js";
 import { ingestOrder, ingestShipment, ingestShipmentCombined, ingestPaymentReminder, ingestComeback } from "./ingest.js";
-import { printReceipt } from "./print.js";
+import { printReceipt, printLabel } from "./print.js";
 import { renderInvoicePdf, toBase64 } from "./invoice-pdf.js";
 import {
   attachBusiness, businessById, defaultBusiness, publicBusiness,
@@ -258,6 +258,7 @@ async function api(request, env, url, ctx) {
   if ((match = p.match(/^\/api\/customers\/([^/]+)$/)) && m === "DELETE") return deleteCustomer(env, user, match[1]);
   if (p === "/api/invoices" && m === "POST") return createInvoice(env, user, body);
   if (p === "/api/print"    && m === "POST") return printReceipt(env, user, body);
+  if (p === "/api/print/label" && m === "POST") return printLabel(env, user, body);
 
   // Above the /:id route below, or "next-number" is parsed as an invoice id.
   if (p === "/api/invoices/next-number" && m === "GET")

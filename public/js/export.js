@@ -117,6 +117,7 @@ function wireDownloadMenu(){
   caret.onclick = (e) => { e.stopPropagation(); open(menu.hidden); };
   $("dlPdf").onclick   = () => busy(downloadInvoicePdf);
   $("dlPng").onclick   = () => busy(downloadInvoicePng);
+  $("dlLabel").onclick = () => busy(downloadShippingLabel);
   $("dlPrint").onclick = () => { open(false); window.print(); };
   document.addEventListener("click", (e) => { if(!$("dlWrap").contains(e.target)) open(false); });
   document.addEventListener("keydown", (e) => { if(e.key === "Escape") open(false); });

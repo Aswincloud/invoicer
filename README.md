@@ -216,6 +216,22 @@ HMAC-signs the PDF and forwards it to a relay running on the printer's LAN
 which hands it to an ESP32-C3 BLE bridge. `PRINT_RELAY_SECRET` must match on
 both ends. Set `PRINT_ENABLED = "false"` to turn the whole path off.
 
+### Shipping labels (4×6)
+
+**Print label** (signed in) prints the client's address on the 4×6 label printer
+(Helett H30C Lite on the office Raspberry Pi, the same printer ~/awb uses for
+Amazon/Flipkart labels). **Download ▾ → Shipping label** saves the same label as
+a 4×6 PDF.
+
+The browser draws the label itself at the printer's 203 dpi (812 × 1218 dots,
+`public/js/label.js`): SHIP TO name and address, the PIN in large type, mobile,
+order number, date and contents, PREPAID on a paid invoice, and FROM. No prices.
+Type shrinks to fit; a name and address too long for one label is refused with a
+reason, never printed cut off. The 1-bit bitmap goes to `POST /api/print/label`
+(same kill switch and allow-list as receipts), which signs it to the print relay
+with `kind: "label"`; the relay (`~/tejprint/tejprint-relay.py`) wraps it in TSPL
+with awb's settings and submits it raw to the `helett` CUPS queue on the Pi.
+
 ### WhatsApp messages and shipments
 
 **Unpaid invoices go out as a payment request.** *Send invoice* on an unpaid ₹
