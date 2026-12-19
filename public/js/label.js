@@ -46,7 +46,12 @@ function labelData(){
   if(!name || !addr) return { why: "Add the client's name and address first — the label is printed from them." };
   return {
     name, addr, phone: fld("clPhone"), number: fld("invNo"),
-    from: { name: fld("bizName"), addr: $("bizAddr").value.trim(), phone: fld("bizPhone") },
+    // FROM: the label sender set in Settings (name, address, phone — e.g.
+    // "Aswin" and his own number), each falling back to the business's.
+    from: (() => {
+      const df = (activeBiz() || {}).defaults || {}, t = (v) => String(v || "").trim();
+      return { name: t(df.labelSender) || fld("bizName"), addr: t(df.labelAddr) || $("bizAddr").value.trim(), phone: t(df.labelPhone) || fld("bizPhone") };
+    })(),
   };
 }
 
@@ -62,30 +67,40 @@ function drawLabel(d){
   const font = (px, weight = 700) => { ctx.font = `${weight} ${px}px ${LABEL_FONT}`; };
   const text = (s, x, y) => ctx.fillText(s, x, y);
 
-  // ── FROM (top) ── every line kept, a return address missing its PIN is no
-  // use; the type shrinks, and a business address too long is refused.
-  const from = d.from;
-  // The name is wrapped at its own (larger) size, the rest at fs; the first
-  // size whose wrapped lines fit wins. `fit` records an actual fit, so the
-  // loop running out can never be mistaken for one.
-  let fit = null;
-  for(let fs = 28; fs >= 18 && !fit; fs -= 2){
-    font(fs + 4, 800); const nameL = labelLines(ctx, from.name, W);
-    font(fs, 700); const restL = [...labelLines(ctx, from.addr, W), ...(from.phone ? ["Ph: " + from.phone] : [])];
-    const h = nameL.length * (fs + 11) + restL.length * (fs + 7);
-    if(h <= 260) fit = { fs, nameL, restL };
-  }
-  if(!fit) throw new Error("The business name and address are too long to fit on a 4×6 label. Shorten them in Business details and try again.");
+  // FROM (top) and SHIP TO (bottom) are sized together: FROM's type is about
+  // 80% of SHIP TO's, so the sender reads clearly but the recipient is always
+  // the larger. Both shrink together until everything fits; nothing is ever
+  // cut off — a courier cannot deliver to half an address, and a return
+  // address without its PIN is no use — so if even the smallest size does not
+  // fit, the label is refused with a reason.
+  const from = d.from, num = d.number || "—";
+  const ORDER_H = 4 + 20 + 60, BAND_H = 62 + 22, FROM_HEAD = 36;
+  const measure = (size) => {
+    const fs = Math.max(18, Math.round(size * 0.8));
+    font(fs + 4, 800); const fName = labelLines(ctx, from.name, W);
+    font(fs, 700); const fRest = [...labelLines(ctx, from.addr, W), ...(from.phone ? ["Ph: " + from.phone] : [])];
+    const fromH = FROM_HEAD + fName.length * (fs + 11) + fRest.length * (fs + 7) + 14;
+    font(Math.round(size * 1.3), 800); const tName = labelLines(ctx, d.name, W);
+    font(size, 700); const tAddr = labelLines(ctx, d.addr, W);
+    const lh = Math.round(size * 1.22), nlh = Math.round(size * 1.3 * 1.18);
+    const toH = tName.length * nlh + 10 + tAddr.length * lh + (d.phone ? 14 + lh : 0);
+    return { fs, fName, fRest, tName, tAddr, lh, nlh, fits: M + fromH + ORDER_H + BAND_H + toH <= LABEL_H - M };
+  };
+  let size = 56, L = null;
+  for(; size >= 20; size -= 2){ const m = measure(size); if(m.fits){ L = m; break; } }
+  if(!L) throw new Error("The addresses are too long to fit on a 4×6 label. Shorten the client's or the business address (they print exactly as typed) and try again.");
+
+  // ── FROM (top) ──
   let y = M;
-  font(26, 800); text("FROM", M, y); y += 36;
-  font(fit.fs + 4, 800); for(const l of fit.nameL){ text(l, M, y); y += fit.fs + 11; }
-  font(fit.fs, 700); for(const l of fit.restL){ text(l, M, y); y += fit.fs + 7; }
+  font(26, 800); text("FROM", M, y); y += FROM_HEAD;
+  font(L.fs + 4, 800); for(const l of L.fName){ text(l, M, y); y += L.fs + 11; }
+  font(L.fs, 700); for(const l of L.fRest){ text(l, M, y); y += L.fs + 7; }
 
   // ── order ID ──
   y += 14;
   ctx.fillRect(M, y, W, 4); y += 20;
   font(30, 700); text("ORDER", M, y);
-  const numRoom = W - 130, num = d.number || "—";
+  const numRoom = W - 130;
   let ns = 44;
   for(; ns > 22; ns -= 2){ font(ns, 800); if(ctx.measureText(num).width <= numRoom) break; }
   font(ns, 800);
@@ -93,31 +108,16 @@ function drawLabel(d){
   text(num, M + 130, y + (44 - ns) / 2 - 8);
   y += 60;
 
-  // ── TO (bottom, the rest of the label) ──
+  // ── SHIP TO (bottom) ──
   ctx.fillRect(M, y, W, 62);
   ctx.fillStyle = "#fff"; font(40, 800); text("SHIP TO", M + 18, y + 12);
   ctx.fillStyle = "#000";
-  y += 62 + 22;
-  // The largest size at which ALL of name, address and mobile fit. Nothing is
-  // ever cut off — a courier cannot deliver to half an address — so if even
-  // the smallest size does not fit, the label is refused with a reason.
-  const room = LABEL_H - M - y;
-  let size = 56, layout = null;
-  for(; size >= 20; size -= 2){
-    font(Math.round(size * 1.3), 800);
-    const nameLines = labelLines(ctx, d.name, W);
-    font(size, 700);
-    const addrLines = labelLines(ctx, d.addr, W);
-    const lh = Math.round(size * 1.22), nlh = Math.round(size * 1.3 * 1.18);
-    const h = nameLines.length * nlh + 10 + addrLines.length * lh + (d.phone ? 14 + lh : 0);
-    if(h <= room){ layout = { nameLines, addrLines, lh, nlh }; break; }
-  }
-  if(!layout) throw new Error("The name and address are too long to fit on a 4×6 label. Shorten the address (it prints exactly as typed) and try again.");
+  y += BAND_H;
   font(Math.round(size * 1.3), 800);
-  for(const l of layout.nameLines){ text(l, M, y); y += layout.nlh; }
+  for(const l of L.tName){ text(l, M, y); y += L.nlh; }
   y += 10;
   font(size, 700);
-  for(const l of layout.addrLines){ text(l, M, y); y += layout.lh; }
+  for(const l of L.tAddr){ text(l, M, y); y += L.lh; }
   if(d.phone){ y += 14; font(size, 800); text("Ph: " + d.phone, M, y); }
 
   // Pure black/white at the printer's own threshold (as ~/awb/app/printer.py).
@@ -175,3 +175,51 @@ async function downloadShippingLabel(){
   doc.addImage(cv.toDataURL("image/png"), "PNG", 0, 0, 4, 6);
   doc.save(`label-${(d.number || d.name).replace(/[^A-Za-z0-9._-]+/g, "-")}.pdf`);
 }
+
+/* Hover (or keyboard focus) on Print label shows a small preview of the label
+   for the invoice in the editor, drawn by the same drawLabel the printer gets.
+   If the label cannot be printed yet (no address, too long), the popover says
+   why instead. Rebuilt on every show, so it always matches the current fields. */
+function wireLabelPreview(){
+  const btn = $("btnLabelPrint");
+  if(!btn) return;
+  const pop = document.createElement("div");
+  pop.id = "labelPop"; pop.className = "label-pop"; pop.hidden = true;
+  pop.setAttribute("role", "tooltip");
+  document.body.appendChild(pop);
+  btn.setAttribute("aria-describedby", "labelPop");
+  let timer = null;
+  const show = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      pop.innerHTML = "";
+      const d = labelData();
+      let msg = d.why || "";
+      if(!msg){
+        try{
+          const cv = drawLabel(d);
+          cv.className = "label-pop-cv";
+          cv.setAttribute("aria-label", "Preview of the 4×6 shipping label");
+          pop.appendChild(cv);
+        }catch(e){ msg = e.message || String(e); }
+      }
+      if(msg){ const p = document.createElement("p"); p.className = "label-pop-msg"; p.textContent = msg; pop.appendChild(p); }
+      // Under the button, kept inside the viewport.
+      pop.hidden = false;
+      const r = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+      const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+      const below = r.bottom + 8, above = r.top - 8 - h;
+      pop.style.left = left + "px";
+      pop.style.top = (below + h <= window.innerHeight - 8 || above < 8 ? below : above) + "px";
+    }, 180);
+  };
+  const hide = () => { clearTimeout(timer); pop.hidden = true; };
+  btn.addEventListener("mouseenter", show);
+  btn.addEventListener("focus", show);
+  btn.addEventListener("mouseleave", hide);
+  btn.addEventListener("blur", hide);
+  btn.addEventListener("click", hide);
+  document.addEventListener("keydown", (e) => { if(e.key === "Escape") hide(); });
+  window.addEventListener("scroll", hide, { passive: true });
+}
+document.addEventListener("DOMContentLoaded", wireLabelPreview);

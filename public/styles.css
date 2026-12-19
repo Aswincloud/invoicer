@@ -509,3 +509,10 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
 .cust-del{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--muted);
   font-size:16px;line-height:1;padding:4px 7px;border-radius:6px;cursor:pointer}
 .cust-del:hover{background:var(--line);color:var(--ink)}
+
+/* Print label hover preview (js/label.js). The label itself is always white
+   paper with black print, in either theme, so it stays literal. */
+.label-pop{position:fixed;z-index:60;padding:8px;background:var(--surface);border:1px solid var(--line);
+  border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.22);pointer-events:none;max-width:260px}
+.label-pop-cv{display:block;width:200px;height:auto;aspect-ratio:812/1218;background:#fff;border:1px solid var(--line)}
+.label-pop-msg{margin:0;max-width:220px;font-size:12.5px;line-height:1.4;color:var(--ink)}
