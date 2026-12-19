@@ -6,6 +6,7 @@ const SET_FIELDS = {  // modal field id -> defaults key
   setCurrency:"currency", setPrefix:"prefix", setTaxMode:"taxMode",
   setTaxRate:"taxRate", setDiscount:"discount", setDueDays:"dueDays", setNotes:"notes",
   setPackaging:"packaging", setPackagingLabel:"packagingLabel",
+  setLabelSender:"labelSender", setLabelAddr:"labelAddr", setLabelPhone:"labelPhone",
 };
 const SET_BIZ = { setBizName:"bizName", setBizEmail:"bizEmail", setBizAddr:"bizAddr",
   setBizPhone:"bizPhone", setBizGst:"bizGst", setBizUdyam:"bizUdyam", setBizPay:"bizPay",

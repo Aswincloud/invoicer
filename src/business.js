@@ -107,6 +107,7 @@ export function publicBusiness(b) {
       notes: b.def_notes || "", dueDays: b.def_due_days || "",
       prefix: b.def_prefix || "",
       packaging: b.def_packaging || "", packagingLabel: b.def_packaging_label || "",
+      labelSender: b.def_label_sender || "", labelAddr: b.def_label_addr || "", labelPhone: b.def_label_phone || "",
     },
     // rows of "0110…", or null when this business has no shop link
     qrRows: rows(matrix),
@@ -143,6 +144,7 @@ const DEFAULTS_MAP = {
   discount: "def_discount", notes: "def_notes", dueDays: "def_due_days",
   prefix: "def_prefix",
   packaging: "def_packaging", packagingLabel: "def_packaging_label",
+  labelSender: "def_label_sender", labelAddr: "def_label_addr", labelPhone: "def_label_phone",
 };
 
 // Ceilings on the two that carry image data, so one oversized upload cannot
@@ -169,7 +171,8 @@ export function businessPatch(b) {
     for (const [key, col] of Object.entries(DEFAULTS_MAP)) {
       if (d[key] === undefined) continue;
       cols.push(col);
-      vals.push(String(d[key] ?? ""));
+      const LABEL_MAX = { labelSender: 80, labelAddr: 300, labelPhone: 30 };
+      vals.push(LABEL_MAX[key] ? String(d[key] ?? "").trim().slice(0, LABEL_MAX[key]) : String(d[key] ?? ""));
     }
   }
   return { cols, vals };
