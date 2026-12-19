@@ -45,13 +45,19 @@ function labelLines(ctx, text, maxW){
 function labelData(){
   const name = fld("clName"), addr = $("clAddr").value.trim();
   if(!name || !addr) return { why: "Add the client's name and address first — the label is printed from them." };
-  const pin = (addr.match(/\b[1-9]\d{2}\s?\d{3}\b/g) || []).pop() || "";
+  // The large PIN box only when the address holds exactly one PIN-shaped
+  // number: with two ("… 560001, Landmark 123456") guessing could put the wrong
+  // one in the biggest type on the label. The full address prints either way.
+  const pins = [...new Set((addr.match(/\b[1-9]\d{2}\s?\d{3}\b/g) || []).map((x) => x.replace(/\s/g, "")))];
+  const pin = pins.length === 1 ? pins[0] : "";
+  // Counted from the described rows only: an untouched editor row (qty 1,
+  // rate 0) is not something in the box.
   const items = readItems().filter((i) => i.desc);
-  const units = itemUnits(readItems());
+  const units = itemUnits(items);
   let contents = items.map((i) => i.desc).join(", ");
   if(contents.length > 90) contents = contents.slice(0, 87).trimEnd() + "…";
   return {
-    name, addr, pin: pin.replace(/\s/g, ""), phone: fld("clPhone"),
+    name, addr, pin, phone: fld("clPhone"),
     number: fld("invNo"), date: fld("issueDate") ? fmtDate(fld("issueDate")) : "",
     contents, units, paid: fld("status").toUpperCase() === "PAID",
     from: { name: fld("bizName"), addr: $("bizAddr").value.trim(), phone: fld("bizPhone") },
@@ -73,10 +79,17 @@ function drawLabel(d){
 
   // Bottom-up: the FROM block and the order block have fixed sizes; the
   // address gets whatever is left and shrinks its type until it fits.
+  // FROM keeps every line too — a return address missing its PIN is no use.
   const from = d.from;
-  font(26, 700);
-  const fromLines = [from.name, ...labelLines(ctx, from.addr, W), from.phone ? "Ph: " + from.phone : ""].filter(Boolean).slice(0, 5);
-  const fromH = 40 + fromLines.length * 32;
+  let fs = 26, fromLines = [];
+  for(; fs >= 18; fs -= 2){
+    font(fs, 700);
+    fromLines = [from.name, ...labelLines(ctx, from.addr, W), from.phone ? "Ph: " + from.phone : ""].filter(Boolean);
+    if(fromLines.length * (fs + 6) <= 230) break;
+  }
+  if(fromLines.length * (fs + 6) > 230) throw new Error("The business address is too long to fit on a 4×6 label. Shorten it in Business details and try again.");
+  const fl = fs + 6;
+  const fromH = 40 + fromLines.length * fl;
   const fromY = LABEL_H - M - fromH;
   const orderH = 190;
   const orderY = fromY - 24 - orderH;
@@ -127,8 +140,16 @@ function drawLabel(d){
   rule(orderY, 6);
   let oy = orderY + 22;
   font(30, 700); text("ORDER", M, oy);
-  font(44, 800); text(d.number || "—", M + 130, oy - 8);
-  if(d.date){ font(30, 700); const t = d.date; text(t, M + W - ctx.measureText(t).width, oy); }
+  font(30, 700); const dateW = d.date ? ctx.measureText(d.date).width : 0;
+  if(d.date) text(d.date, M + W - dateW, oy);
+  // The number gets the width between ORDER and the date, shrinking to fit;
+  // never drawn over the date or off the label.
+  const numRoom = W - 130 - (dateW ? dateW + 24 : 0), num = d.number || "—";
+  let ns = 44;
+  for(; ns > 22; ns -= 2){ font(ns, 800); if(ctx.measureText(num).width <= numRoom) break; }
+  font(ns, 800);
+  if(ctx.measureText(num).width > numRoom) throw new Error("The invoice number is too long to fit on the label.");
+  text(num, M + 130, oy + (44 - ns) / 2 - 8);
   oy += 62;
   font(30, 700);
   const what = (d.units ? `${fmtUnits(d.units)} item${d.units === 1 ? "" : "s"}` : "") + (d.contents ? (d.units ? ": " : "") + d.contents : "");
@@ -138,7 +159,7 @@ function drawLabel(d){
   rule(fromY - 12, 3);
   let fy = fromY + 6;
   font(26, 800); text("FROM", M, fy); fy += 34;
-  fromLines.forEach((l, i) => { font(i === 0 ? 30 : 26, i === 0 ? 800 : 700); text(l, M, fy); fy += 32; });
+  fromLines.forEach((l, i) => { font(i === 0 ? fs + 4 : fs, i === 0 ? 800 : 700); text(l, M, fy); fy += fl; });
 
   // Pure black/white at the printer's own threshold (as ~/awb/app/printer.py).
   const img = ctx.getImageData(0, 0, LABEL_W, LABEL_H), px = img.data;
@@ -176,7 +197,12 @@ async function printShippingLabel(){
       done("Label sent ✓");
     }catch(e){
       console.warn("label print failed:", e);
-      alert("Couldn't print the label.\n\n" + (e.message || e) + "\n\nNothing was printed. Try again, or use Download ▾ → Shipping label for a PDF.");
+      // The relay may have printed even if its answer never got back (a
+      // timeout, a dropped connection), so this cannot promise nothing came
+      // out; retrying blindly risks two labels.
+      alert("The label may not have printed.\n\n" + (e.message || e) +
+            "\n\nCheck the label printer before trying again, so you don't end up with two. " +
+            "Download ▾ → Shipping label gives you the PDF.");
     }
   });
 }
