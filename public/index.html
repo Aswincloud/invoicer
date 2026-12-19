@@ -40,11 +40,13 @@
       </div>
       <button id="btnPos" class="btn ghost" title="Download a 57mm thermal receipt PDF">POS receipt</button>
       <button id="btnPosPrint" class="btn ghost" title="Print the receipt on the thermal printer" hidden>Print receipt</button>
+      <button id="btnLabelPrint" class="btn ghost" title="Print a 4×6 shipping label (client's address) on the label printer" hidden>Print label</button>
       <div class="dd" id="dlWrap">
         <button id="btnDownload" class="btn primary dd-main" title="Download this invoice as a PDF file">Download</button><button id="btnDownloadMore" class="btn primary dd-caret" aria-haspopup="menu" aria-expanded="false" aria-label="More download options">▾</button>
         <div id="dlMenu" class="dd-menu" role="menu" hidden>
           <button type="button" class="dd-item" id="dlPdf" role="menuitem">PDF <span class="hint">file</span></button>
           <button type="button" class="dd-item" id="dlPng" role="menuitem">Image <span class="hint">PNG</span></button>
+          <button type="button" class="dd-item" id="dlLabel" role="menuitem">Shipping label <span class="hint">4×6 PDF</span></button>
           <button type="button" class="dd-item" id="dlPrint" role="menuitem">Print… <span class="hint">browser dialog</span></button>
         </div>
       </div>
@@ -416,6 +418,7 @@
 <script src="/js/profile.js"></script>
 <script src="/js/init.js"></script>
 <script src="/js/export.js"></script>
+<script src="/js/label.js"></script>
 <script src="/js/receipt.js"></script>
 <script src="/js/backend.js"></script>
 <script src="/js/modals.js"></script>

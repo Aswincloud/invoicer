@@ -64,6 +64,7 @@ function init(){
   wireDownloadMenu();
   $("btnPos").onclick = downloadPosReceipt;
   $("btnPosPrint").onclick = printPosReceipt;
+  $("btnLabelPrint").onclick = printShippingLabel;
   $("giftOn").onchange = () => { syncGift(); render(); };
   ["giftCode","giftAmount"].forEach(f =>
     $(f).addEventListener("input", render));

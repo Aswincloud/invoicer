@@ -28,6 +28,7 @@ async function refreshMe(){
   // Printing goes through the account (and an allowlist on the server), so the
   // button only makes sense signed in. "POS receipt" stays visible either way.
   $("btnPosPrint").hidden = !on;
+  $("btnLabelPrint").hidden = !on;
   $("btnSettings").hidden = !on;
   $("btnInvoices").hidden = !on;
   syncBizHint();

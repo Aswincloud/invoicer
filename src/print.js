@@ -117,3 +117,41 @@ export async function printReceipt(env, user, b) {
   if (!res.ok) return json({ error: res.error }, res.status || 502);
   return json({ ok: true });
 }
+
+// ── POST /api/print/label — a 4x6 shipping label ─────────────────────────────
+//
+// The browser draws the label at the label printer's own resolution (203 dpi,
+// 812 x 1218 dots) and sends it as a 1-bit bitmap; see public/js/label.js. It
+// rides the same signed relay as receipts, with kind "label", and the relay
+// wraps it in TSPL for the Helett on the Pi (tejprint-relay.py). Same gates as
+// printReceipt: kill switch, allow-list, fail closed without the secret.
+const LABEL_MAX_W_BYTES = 104;     // 832 dots, the head's full width
+const LABEL_MAX_H = 1240;          // a little over 6 in
+
+export async function printLabel(env, user, b) {
+  if (String(env.PRINT_ENABLED ?? "").toLowerCase() !== "true") {
+    return json({ error: "printing is disabled" }, 503);
+  }
+  if (!mayPrint(env, user.email)) return json({ error: "this account cannot print" }, 403);
+  if (!env.PRINT_RELAY_SECRET || !env.PRINT_RELAY_URL) {
+    console.error("PRINT_RELAY_SECRET or PRINT_RELAY_URL is not set — refusing");
+    return json({ error: "printing is disabled" }, 503);
+  }
+  const wb = Number(b.widthBytes), h = Number(b.height);
+  if (!Number.isInteger(wb) || !Number.isInteger(h) || wb < 1 || wb > LABEL_MAX_W_BYTES || h < 1 || h > LABEL_MAX_H) {
+    return bad("bad label size");
+  }
+  const bm = typeof b.bitmapBase64 === "string" ? b.bitmapBase64.trim() : "";
+  // Exact decoded length: wb*h bytes, no more, no fewer. (Comparing base64
+  // lengths alone is not enough: n and n-1 bytes can encode to the same
+  // length.) Anything else is not this label and is not sent to a printer.
+  const pad = bm.endsWith("==") ? 2 : bm.endsWith("=") ? 1 : 0;
+  if (bm.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bm) || (bm.length / 4) * 3 - pad !== wb * h) {
+    return bad("a 1-bit label bitmap is required");
+  }
+  const name = String(b.name || "").replace(/[^\w .#/-]/g, "").slice(0, 40);
+  const raw = JSON.stringify({ kind: "label", bitmapBase64: bm, widthBytes: wb, height: h, name, ts: Date.now(), by: user.email || "" });
+  const res = await sendToRelay(env, raw);
+  if (!res.ok) return json({ error: res.error }, res.status || 502);
+  return json({ ok: true });
+}
