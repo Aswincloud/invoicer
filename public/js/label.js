@@ -65,17 +65,21 @@ function drawLabel(d){
   // ── FROM (top) ── every line kept, a return address missing its PIN is no
   // use; the type shrinks, and a business address too long is refused.
   const from = d.from;
-  let fs = 28, fromLines = [];
-  for(; fs >= 18; fs -= 2){
-    font(fs, 700);
-    fromLines = [from.name, ...labelLines(ctx, from.addr, W), from.phone ? "Ph: " + from.phone : ""].filter(Boolean);
-    if(fromLines.length * (fs + 7) <= 260) break;
+  // The name is wrapped at its own (larger) size, the rest at fs; the first
+  // size whose wrapped lines fit wins. `fit` records an actual fit, so the
+  // loop running out can never be mistaken for one.
+  let fit = null;
+  for(let fs = 28; fs >= 18 && !fit; fs -= 2){
+    font(fs + 4, 800); const nameL = labelLines(ctx, from.name, W);
+    font(fs, 700); const restL = [...labelLines(ctx, from.addr, W), ...(from.phone ? ["Ph: " + from.phone] : [])];
+    const h = nameL.length * (fs + 11) + restL.length * (fs + 7);
+    if(h <= 260) fit = { fs, nameL, restL };
   }
-  if(fromLines.length * (fs + 7) > 260) throw new Error("The business address is too long to fit on a 4×6 label. Shorten it in Business details and try again.");
+  if(!fit) throw new Error("The business name and address are too long to fit on a 4×6 label. Shorten them in Business details and try again.");
   let y = M;
   font(26, 800); text("FROM", M, y); y += 36;
-  const fl = fs + 7;
-  fromLines.forEach((l, i) => { font(i === 0 ? fs + 4 : fs, i === 0 ? 800 : 700); text(l, M, y); y += fl; });
+  font(fit.fs + 4, 800); for(const l of fit.nameL){ text(l, M, y); y += fit.fs + 11; }
+  font(fit.fs, 700); for(const l of fit.restL){ text(l, M, y); y += fit.fs + 7; }
 
   // ── order ID ──
   y += 14;
