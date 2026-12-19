@@ -227,6 +227,8 @@ The browser draws the label itself at the printer's 203 dpi (812 × 1218 dots,
 `public/js/label.js`): FROM at the top, the order ID, then SHIP TO — the
 client's name, full address and mobile in the largest type that fits, with FROM
 at about 80% of that size. Nothing else: no prices, contents or payment status.
+Names and addresses print in block capitals, and the whole block is centred
+vertically on the label (on its printed area, so the margins are equal).
 FROM is the label sender set in Settings (name, address, phone; each falls back
 to the business's own), so labels can carry a person's name and number while the
 invoice letterhead keeps the business's. Hovering Print label shows a small
