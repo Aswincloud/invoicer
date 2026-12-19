@@ -224,8 +224,9 @@ Amazon/Flipkart labels). **Download ▾ → Shipping label** saves the same labe
 a 4×6 PDF.
 
 The browser draws the label itself at the printer's 203 dpi (812 × 1218 dots,
-`public/js/label.js`): SHIP TO name and address, the PIN in large type, mobile,
-order number, date and contents, PREPAID on a paid invoice, and FROM. No prices.
+`public/js/label.js`): FROM (the business) at the top, the order ID, then SHIP TO
+— the client's name, full address and mobile in the largest type that fits.
+Nothing else: no prices, contents or payment status.
 Type shrinks to fit; a name and address too long for one label is refused with a
 reason, never printed cut off. The 1-bit bitmap goes to `POST /api/print/label`
 (same kill switch and allow-list as receipts), which signs it to the print relay
