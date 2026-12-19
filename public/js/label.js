@@ -58,6 +58,12 @@ function labelData(){
 /* Draw the label onto a fresh canvas. Returns the canvas (white background,
    black ink, already thresholded to pure black/white). */
 function drawLabel(d){
+  // Names and addresses in block capitals: one uniform look however the
+  // customer typed it ("arcot", "ARCOT", "Arcot"), as Indian courier labels
+  // and India Post's block-letter convention expect. Phone numbers and the
+  // order ID are left as they are.
+  const UP = (v) => String(v || "").toUpperCase();
+  d = { ...d, name: UP(d.name), addr: UP(d.addr), from: { ...d.from, name: UP(d.from.name), addr: UP(d.from.addr) } };
   const cv = document.createElement("canvas");
   cv.width = LABEL_W; cv.height = LABEL_H;
   const ctx = cv.getContext("2d");
@@ -84,14 +90,16 @@ function drawLabel(d){
     font(size, 700); const tAddr = labelLines(ctx, d.addr, W);
     const lh = Math.round(size * 1.22), nlh = Math.round(size * 1.3 * 1.18);
     const toH = tName.length * nlh + 10 + tAddr.length * lh + (d.phone ? 14 + lh : 0);
-    return { fs, fName, fRest, tName, tAddr, lh, nlh, fits: M + fromH + ORDER_H + BAND_H + toH <= LABEL_H - M };
+    const total = fromH + ORDER_H + BAND_H + toH;
+    return { fs, fName, fRest, tName, tAddr, lh, nlh, total, fits: M + total <= LABEL_H - M };
   };
   let size = 56, L = null;
   for(; size >= 20; size -= 2){ const m = measure(size); if(m.fits){ L = m; break; } }
   if(!L) throw new Error("The addresses are too long to fit on a 4×6 label. Shorten the client's or the business address (they print exactly as typed) and try again.");
 
-  // ── FROM (top) ──
-  let y = M;
+  // ── FROM (top) ── The whole block — FROM, ORDER, SHIP TO — sits in the
+  // middle of the label, with equal space above and below it.
+  let y = M + Math.floor((LABEL_H - 2 * M - L.total) / 2);
   font(26, 800); text("FROM", M, y); y += FROM_HEAD;
   font(L.fs + 4, 800); for(const l of L.fName){ text(l, M, y); y += L.fs + 11; }
   font(L.fs, 700); for(const l of L.fRest){ text(l, M, y); y += L.fs + 7; }
@@ -126,7 +134,18 @@ function drawLabel(d){
     const v = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 < 160 ? 0 : 255;
     px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
   }
-  ctx.putImageData(img, 0, 0);
+  // Centre on the ink, not on line boxes: the space a line reserves under
+  // its glyphs left the bottom margin ~3 mm larger than the top. Find the
+  // first and last rows with any black and shift the picture so the blank
+  // space above and below is equal.
+  let top = -1, bottom = -1;
+  for(let yy = 0; yy < LABEL_H && top < 0; yy++)
+    for(let xx = 0; xx < LABEL_W; xx++) if(px[(yy * LABEL_W + xx) * 4] === 0){ top = yy; break; }
+  for(let yy = LABEL_H - 1; yy >= 0 && bottom < 0; yy--)
+    for(let xx = 0; xx < LABEL_W; xx++) if(px[(yy * LABEL_W + xx) * 4] === 0){ bottom = yy; break; }
+  const shift = top < 0 ? 0 : Math.round((LABEL_H - 1 - bottom - top) / 2);
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, LABEL_W, LABEL_H);
+  ctx.putImageData(img, 0, shift);
   return cv;
 }
 
