@@ -14,7 +14,7 @@
   "devDependencies": {
     "jsqr": "^1.4.0",
     "pngjs": "^7.0.0",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.176.0"
   },
   "dependencies": {
     "@aswincloud/auth": "^0.6.0",
