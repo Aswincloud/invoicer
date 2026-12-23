@@ -817,6 +817,13 @@ async function listInvoices(env, user) {
    or how it is clamped. Everything NOT in here — share_token, the rzp_* columns,
    paid_at, source, source_ref, created_at — is owned by the server and survives
    an edit untouched. */
+/* The five statuses an invoice can have. Saved trimmed and upper-cased, so
+   every check elsewhere (the edit lock, payability, the delivery cron's "not
+   VOID") compares against exactly these; anything else is refused on save
+   rather than stored as a status nothing recognises. Blank means UNPAID. */
+const STATUSES = new Set(["UNPAID", "PAID", "DUE", "DRAFT", "VOID"]);
+const cleanStatus = (s) => String(s ?? "").trim().toUpperCase() || "UNPAID";
+
 function invoiceFields(b) {
   return {
     number: b.number || "", issue_date: b.issueDate || "", due_date: b.dueDate || "",
@@ -835,7 +842,7 @@ function invoiceFields(b) {
     // Per-invoice pay-QR switch, snapshotted for the same reason. ABSENT means
     // on: an older client or the shop ingest sends nothing and must not lose it.
     show_pay_qr: (b.showPayQr === false || b.showPayQr === 0) ? 0 : 1,
-    status: b.status || "UNPAID", notes: b.notes || "",
+    status: cleanStatus(b.status), notes: b.notes || "",
     client_name: b.clName || "", client_email: b.clEmail || "",
     // Normalised to E.164 digits on the way in, or "" - never a raw string a
     // later send would have to guess at. See toE164.
@@ -887,6 +894,7 @@ async function createInvoice(env, user, b) {
   const id = uid(); const t = now();
   const items = Array.isArray(b.items) ? b.items : [];
   const inv = invoiceFields(b);
+  if (!STATUSES.has(inv.status)) return bad("Status must be UNPAID, PAID, DUE, DRAFT or VOID.", 400);
   const upi = cleanUpiRef(b.upiRef);
   if (!upi.ok) return bad(upi.error, 400);
 
@@ -965,6 +973,7 @@ async function updateInvoice(env, user, id, b) {
 
   const items = Array.isArray(b.items) ? b.items : [];
   const inv = invoiceFields(b);
+  if (!STATUSES.has(inv.status)) return bad("Status must be UNPAID, PAID, DUE, DRAFT or VOID.", 400);
   const upi = cleanUpiRef(b.upiRef);
   if (!upi.ok) return bad(upi.error, 400);
 

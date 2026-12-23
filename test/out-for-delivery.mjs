@@ -21,8 +21,9 @@ function envWith(invs, statuses, over = {}) {
       return null; },
     async all() {
       if (!s.startsWith("SELECT * FROM invoices")) return { results: [] };
-      if (!/UPPER\(TRIM\(COALESCE\(status, ''\)\)\) <> 'VOID'/.test(s)) throw new Error("cron query no longer excludes VOID");
-      return { results: db.invoices.filter((i) => !i.delivered_at && String(i.status || "").trim().toUpperCase() !== "VOID") };
+      // Status filtering is the SQL's job, tested against real SQLite below;
+      // this fake only stands in for the delivered_at filter.
+      return { results: db.invoices.filter((i) => !i.delivered_at && i.status !== "VOID") };
     },
     async run() {
       const i = db.invoices.find((x) => x.id === a[a.length - 1]);
@@ -77,8 +78,27 @@ t = envWith([{ id: "i-5", number: "INV-5", tracking_id: "AWB5" }], { AWB5: "out_
 await checkDeliveries(t.env);
 check("WhatsApp not configured: nothing sent", t.sent.length === 0);
 
-t = envWith([{ id: "i-6", number: "INV-6", tracking_id: "AWB6", status: "VOID" }], { AWB6: "delivered" });
-r = await checkDeliveries(t.env);
-check("a cancelled (returned) order is not tracked: no delivered message when the return reaches us", t.sent.length === 0 && r.checked === 0 && !t.db.invoices[0].delivered_at, JSON.stringify(r));
+// The cron's own query, run on real SQLite with every migration: a cancelled
+// (e.g. returned, damaged) order is never picked, however its status is padded.
+{
+  const { DatabaseSync } = await import("node:sqlite");
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const sq = new DatabaseSync(":memory:");
+  const dir = new URL("../migrations/", import.meta.url);
+  for (const f of readdirSync(dir).sort()) sq.exec(readFileSync(new URL(f, dir), "utf8"));
+  sq.exec("INSERT INTO users (id,email,created_at) VALUES ('u-1','aswin@example.com',1)");
+  const ins = sq.prepare("INSERT INTO invoices (id,user_id,number,status,courier,tracking_id,shipped_at,client_phone,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,1,1)");
+  const statuses = { A: "UNPAID", B: "PAID", C: "VOID", D: " void ", E: "\tVOID\n", F: "DUE" };
+  for (const [n, st] of Object.entries(statuses)) ins.run("i-" + n, "u-1", n, st, "tpc", "AWB" + n, Date.now(), "919876543210");
+  const D1 = { prepare(sql) { const st = sq.prepare(sql); const make = (a) => ({ bind: (...x) => make(x),
+    async all() { return { results: st.all(...a) }; }, async first() { return st.get(...a) ?? null; },
+    async run() { st.run(...a); return { meta: { changes: 1 } }; } }); return make([]); } };
+  const tracked = [];
+  globalThis.fetch = async (url) => { const u = new URL(String(url)); if (u.pathname.startsWith("/api/track/")) tracked.push(decodeURIComponent(u.pathname.split("/").pop()));
+    return new Response(JSON.stringify({ status: "in_transit" }), { status: 200 }); };
+  await checkDeliveries({ DB: D1, INVOICE_OWNER_EMAIL: "aswin@example.com", SHIPTRACK_BASE_URL: "https://shiptrack.aswincloud.com" });
+  check("real SQL: cancelled orders (VOID, ' void ', tab/newline-padded) are not tracked; UNPAID, PAID, DUE are",
+        tracked.sort().join() === "AWBA,AWBB,AWBF", tracked.sort().join());
+}
 
 console.log(failed ? `\n${failed} FAILED` : "\nall passed"); process.exit(failed ? 1 : 0);
