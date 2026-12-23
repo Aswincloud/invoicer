@@ -84,5 +84,16 @@ for (const status of ["UNPAID", "DUE"]) {
   check("DRAFT: preview refuses with what to do", p.canSend === false && /draft/i.test(p.why), p.why);
 }
 
+// Status is saved clean, and nonsense is refused.
+{
+  let r = await call("/api/invoices", { method: "POST", body: { number: "INV-PAD", status: " void\t", clName: "X", items: [] } });
+  const id = (await r.json()).id;
+  check("a padded status is saved trimmed and upper-cased", db.prepare("SELECT status FROM invoices WHERE id=?").get(id)?.status === "VOID");
+  r = await call("/api/invoices", { method: "POST", body: { number: "INV-ODD", status: "RETURNED", clName: "X", items: [] } });
+  check("an unknown status is refused, nothing saved", r.status === 400 && !db.prepare("SELECT 1 FROM invoices WHERE number='INV-ODD'").get(), String(r.status));
+  r = await call("/api/invoices", { method: "POST", body: { number: "INV-BLANK", clName: "X", items: [] } });
+  check("no status means UNPAID", r.status === 200 && db.prepare("SELECT status FROM invoices WHERE number='INV-BLANK'").get()?.status === "UNPAID");
+}
+
 console.log(failed ? `\n${failed} FAILED` : "\nall passed");
 process.exit(failed ? 1 : 0);
