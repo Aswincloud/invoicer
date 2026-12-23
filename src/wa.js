@@ -101,7 +101,8 @@ export function canSendWhatsApp(inv) {
  * — not yet a real order — is refused. The paid confirmation keeps
  * canSendWhatsApp, because its wording thanks the customer for paying. */
 export function canSendShipment(inv) {
-  const st = String(inv && inv.status || "").toUpperCase();
+  // Trimmed: a stored "VOID " must still read as cancelled, and "   " as empty.
+  const st = String(inv && inv.status || "").trim().toUpperCase();
   if (st === "VOID") return { ok: false, why: "This invoice is cancelled." };
   if (st === "DRAFT") return { ok: false, why: "This invoice is a draft. Set it to UNPAID, DUE or PAID before sending shipping updates." };
   if (!st) return { ok: false, why: "Save the invoice first." };

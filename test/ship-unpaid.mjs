@@ -69,8 +69,9 @@ for (const status of ["UNPAID", "DUE"]) {
   check(`${status}: tracking is sent on WhatsApp`, r.status === 200 && waSent("order_shipped_link") === before + 1, `${r.status} ${JSON.stringify(await r.clone().json())}`);
   const row = db.prepare("SELECT status, tracking_id, shipped_at FROM invoices WHERE id=?").get(id);
   check(`${status}: shipment recorded, invoice still ${status}`, row.tracking_id === "PON7009999" && row.shipped_at && row.status === status, JSON.stringify(row));
+  const deliveredBefore = waSent("order_delivered_new");
   r = await call(`/api/invoices/${id}/whatsapp`, { method: "POST", body: { kind: "delivered" } });
-  check(`${status}: delivered is sent too`, r.status === 200 && waSent("order_delivered_new") >= 1, String(r.status));
+  check(`${status}: delivered is sent too (exactly one more message)`, r.status === 200 && waSent("order_delivered_new") === deliveredBefore + 1, String(r.status));
 }
 
 // The paid confirmation still needs payment; a cancelled order gets nothing.

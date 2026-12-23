@@ -56,6 +56,7 @@ check("shipment: PAID, UNPAID and DUE may get tracking / delivered", ["PAID", "U
 check("shipment: VOID refused as cancelled", !canSendShipment({ status: "VOID" }).ok && /cancelled/i.test(canSendShipment({ status: "VOID" }).why));
 check("shipment: DRAFT refused with what to do", !canSendShipment({ status: "DRAFT" }).ok && /UNPAID/.test(canSendShipment({ status: "DRAFT" }).why));
 check("shipment: missing status refused", !canSendShipment({}).ok && !canSendShipment(null).ok);
+check("shipment: stray spaces don't hide VOID or an empty status", !canSendShipment({ status: " VOID " }).ok && !canSendShipment({ status: "   " }).ok);
 
 console.log("\n— the template: order_confirmed_new, body only, three params —");
 const ENV = { WA_PHONE_NUMBER_ID: "1", WA_ACCESS_TOKEN: "t" };
