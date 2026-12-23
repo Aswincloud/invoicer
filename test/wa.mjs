@@ -42,7 +42,7 @@ check("token only", !waConfigured({ WA_ACCESS_TOKEN: "t" }));
 check("both", waConfigured({ WA_PHONE_NUMBER_ID: "1", WA_ACCESS_TOKEN: "t" }));
 
 console.log("\n— only PAID may be sent: the template confirms the order —");
-import { canSendWhatsApp } from "../src/wa.js";
+import { canSendWhatsApp, canSendShipment } from "../src/wa.js";
 check("PAID is sendable", canSendWhatsApp({ status: "PAID" }).ok);
 check("paid, any case", canSendWhatsApp({ status: "paid" }).ok);
 check("UNPAID is refused, and says why", !canSendWhatsApp({ status: "UNPAID" }).ok
@@ -51,6 +51,12 @@ check("DUE is refused", !canSendWhatsApp({ status: "DUE" }).ok);
 check("VOID is refused with its own reason", !canSendWhatsApp({ status: "VOID" }).ok
   && /cancelled/i.test(canSendWhatsApp({ status: "VOID" }).why));
 check("missing status is refused", !canSendWhatsApp({}).ok && !canSendWhatsApp(null).ok);
+// Shipping updates: pay on delivery means an unpaid order is still shipped.
+check("shipment: PAID, UNPAID and DUE may get tracking / delivered", ["PAID", "UNPAID", "DUE", "due"].every((st) => canSendShipment({ status: st }).ok));
+check("shipment: VOID refused as cancelled", !canSendShipment({ status: "VOID" }).ok && /cancelled/i.test(canSendShipment({ status: "VOID" }).why));
+check("shipment: DRAFT refused with what to do", !canSendShipment({ status: "DRAFT" }).ok && /UNPAID/.test(canSendShipment({ status: "DRAFT" }).why));
+check("shipment: missing status refused", !canSendShipment({}).ok && !canSendShipment(null).ok);
+check("shipment: stray spaces don't hide VOID or an empty status", !canSendShipment({ status: " VOID " }).ok && !canSendShipment({ status: "   " }).ok);
 
 console.log("\n— the template: order_confirmed_new, body only, three params —");
 const ENV = { WA_PHONE_NUMBER_ID: "1", WA_ACCESS_TOKEN: "t" };

@@ -95,6 +95,20 @@ export function canSendWhatsApp(inv) {
                 "the customer for paying. Mark it PAID first." };
 }
 
+/* Shipping updates (tracking, delivered) are about the parcel, not the money:
+ * an order paid on delivery is shipped while UNPAID or DUE, and its customer
+ * needs the tracking just the same. Only a cancelled invoice (VOID) or a DRAFT
+ * — not yet a real order — is refused. The paid confirmation keeps
+ * canSendWhatsApp, because its wording thanks the customer for paying. */
+export function canSendShipment(inv) {
+  // Trimmed: a stored "VOID " must still read as cancelled, and "   " as empty.
+  const st = String(inv && inv.status || "").trim().toUpperCase();
+  if (st === "VOID") return { ok: false, why: "This invoice is cancelled." };
+  if (st === "DRAFT") return { ok: false, why: "This invoice is a draft. Set it to UNPAID, DUE or PAID before sending shipping updates." };
+  if (!st) return { ok: false, why: "Save the invoice first." };
+  return { ok: true };
+}
+
 /* The template's body params, in ITS order: {{1}} customer, {{2}} order number,
  * {{3}} business. Shared by the send and the preview so they cannot disagree.
  * Blanks fall back rather than sending "Hi ," - Meta rejects empty params. */
