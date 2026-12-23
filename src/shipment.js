@@ -634,6 +634,10 @@ export async function checkDeliveries(env) {
     `SELECT * FROM invoices
       WHERE user_id = ? AND shipped_at IS NOT NULL AND delivered_at IS NULL
         AND courier <> '' AND tracking_id <> '' AND shipped_at > ?
+        -- A cancelled order is not tracked: a parcel returned to the sender
+        -- (e.g. damaged in transit) is "delivered" back to us, and the
+        -- customer must not be told their order arrived.
+        AND UPPER(TRIM(COALESCE(status, ''))) <> 'VOID'
         AND LOWER(courier) NOT IN (${LINK_ONLY_IDS.map(() => "?").join(",") || "''"})
       ORDER BY track_checked_at ASC NULLS FIRST LIMIT ?`
   ).bind(owner.id, now() - IN_TRANSIT_WINDOW_MS, ...LINK_ONLY_IDS, CRON_BATCH).all();

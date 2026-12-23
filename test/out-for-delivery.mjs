@@ -19,7 +19,11 @@ function envWith(invs, statuses, over = {}) {
       if (s.startsWith("SELECT * FROM users")) return OWNER;
       if (s.startsWith("SELECT biz_name FROM businesses")) return { biz_name: "Aswin3DPrints" };
       return null; },
-    async all() { return { results: s.startsWith("SELECT * FROM invoices") ? db.invoices.filter((i) => !i.delivered_at) : [] }; },
+    async all() {
+      if (!s.startsWith("SELECT * FROM invoices")) return { results: [] };
+      if (!/UPPER\(TRIM\(COALESCE\(status, ''\)\)\) <> 'VOID'/.test(s)) throw new Error("cron query no longer excludes VOID");
+      return { results: db.invoices.filter((i) => !i.delivered_at && String(i.status || "").trim().toUpperCase() !== "VOID") };
+    },
     async run() {
       const i = db.invoices.find((x) => x.id === a[a.length - 1]);
       if (s.startsWith("UPDATE invoices SET wa_ofd_message_id")) Object.assign(i, { wa_ofd_message_id: a[0], wa_ofd_at: a[1] });
@@ -72,5 +76,9 @@ check("no phone: nothing sent", t.sent.length === 0);
 t = envWith([{ id: "i-5", number: "INV-5", tracking_id: "AWB5" }], { AWB5: "out_for_delivery" }, { WA_ACCESS_TOKEN: "" });
 await checkDeliveries(t.env);
 check("WhatsApp not configured: nothing sent", t.sent.length === 0);
+
+t = envWith([{ id: "i-6", number: "INV-6", tracking_id: "AWB6", status: "VOID" }], { AWB6: "delivered" });
+r = await checkDeliveries(t.env);
+check("a cancelled (returned) order is not tracked: no delivered message when the return reaches us", t.sent.length === 0 && r.checked === 0 && !t.db.invoices[0].delivered_at, JSON.stringify(r));
 
 console.log(failed ? `\n${failed} FAILED` : "\nall passed"); process.exit(failed ? 1 : 0);
