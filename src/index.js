@@ -20,7 +20,7 @@ import { notifyShopShipment } from "./shopsync.js";
 import { sharePdf, sweepPayLinks, payLinkReceipt, upiPage, shareQr, shareStatus } from "./pay.js";
 import { freeInvoiceNumber } from "./numbering.js";
 import { cleanUpiRef, setUpiRef } from "./upiref.js";
-import { waConfigured, toE164, prettyE164, buildPaidMessage, sendTemplate, canSendWhatsApp, confirmedParams, receiptParams, templateKindFor, balanceParams, canRequestPayment, requestParams, buildPaymentRequestMessage } from "./wa.js";
+import { waConfigured, toE164, prettyE164, buildPaidMessage, sendTemplate, canSendWhatsApp, canSendShipment, confirmedParams, receiptParams, templateKindFor, balanceParams, canRequestPayment, requestParams, buildPaymentRequestMessage } from "./wa.js";
 import { maySend } from "./access.js";
 import { rememberCustomer, searchCustomers, deleteCustomer } from "./customers.js";
 import { payLinkPage, startPayLink } from "./paylink.js";
@@ -330,7 +330,11 @@ async function whatsappPreview(env, user, id, url) {
   const totalPaise = Math.round(bal.balance * 100);
   const part = bal.received ? { totalPaise: Math.round(full * 100), receivedPaise: Math.round(bal.received * 100), balancePaise: totalPaise } : null;
   const isRequest = kind === "invoice" && String(inv.status || "").toUpperCase() !== "PAID";
-  const gate = isRequest ? canRequestPayment(inv, totalPaise) : canSendWhatsApp(inv);
+  // Shipping updates go out whether or not the invoice is paid (pay on
+  // delivery); the invoice message itself is a payment request or a paid
+  // confirmation.
+  const gate = isRequest ? canRequestPayment(inv, totalPaise)
+             : (kind === "shipped" || kind === "delivered") ? canSendShipment(inv) : canSendWhatsApp(inv);
   if (canSend && !gate.ok) { canSend = false; why = gate.why; }
   if (canSend && !to) { canSend = false; why = "Add the customer's mobile number to the invoice first."; }
   if (canSend && kind === "shipped" && (!isCarrier(courier) || !awb)) {
@@ -419,7 +423,8 @@ async function whatsappSend(env, user, id, b, ctx = null) {
   if (!r) return bad("not found", 404);
   const inv = r.inv;
   if (kind === "delay") return whatsappDelay(env, inv, id, b);
-  const gate = canSendWhatsApp(inv);
+  // shipped / delivered: paid or not (pay on delivery), never cancelled.
+  const gate = canSendShipment(inv);
   if (!gate.ok) return bad(gate.why, 409);
   const to = toE164(b.to || inv.client_phone);
   if (!to) return bad("A valid mobile number is required (e.g. +91 98765 43210).");
