@@ -2,6 +2,7 @@
 // Kept email-safe: inline styles, table layout, no <style>/@page.
 
 import { refLines } from "./upiref.js";
+import { businessDate } from "./lib.js";
 import { qrMatrix, qrPngBase64 } from "./qr.js";
 import { signPngBase64 } from "./signature.js";
 import { payQrText, payeeFromPayload } from "./upi.js";
@@ -39,7 +40,8 @@ export function plain(cur, n) {
 
 export function computeTotals(inv, items) {
   const subtotal = items.reduce((s, i) => s + (i.qty || 0) * (i.rate || 0), 0);
-  const disc = subtotal * (inv.discount_pct || 0) / 100;
+  // Never more than the whole subtotal - mirrors computeTotals() in money.js.
+  const disc = subtotal * Math.min(100, inv.discount_pct || 0) / 100;
   // Shipping is part of the taxable value (standard GST treatment for freight
   // on a composite supply), so it lands before tax — not after.
   const shipping = +inv.shipping || 0;
@@ -77,7 +79,7 @@ export function computeTotals(inv, items) {
 export function balanceOf(inv, total) {
   const st = String((inv && inv.status) || "").toUpperCase();
   const raw = +(inv && inv.amount_received) || 0;
-  const received = st === "PAID" || st === "VOID" ? 0 : Math.min(Math.max(0, Math.round(raw * 100) / 100), total);
+  const received = st === "PAID" || st === "VOID" ? 0 : Math.min(Math.max(0, Math.round(raw * 100) / 100), Math.max(0, total));
   return { received, balance: Math.round((total - received) * 100) / 100 };
 }
 
@@ -157,7 +159,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
    read, and an invoice is a record — that ambiguity is not acceptable on one.
    And `new Date("2026-08-12")` parses as UTC midnight, so in any timezone west
    of Greenwich formatting it locally prints the previous day. */
-export function fmtDate(value) {
+export function fmtDate(value, tz) {
   if (value == null || value === "") return "";
 
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
@@ -172,9 +174,13 @@ export function fmtDate(value) {
   if (!Number.isFinite(ms)) return String(value);
   const dt = new Date(ms);
   if (!Number.isFinite(dt.getTime())) return "";
-  // Epoch ms is an instant; render it in UTC so the same invoice never shows
-  // two different dates to two people.
-  return `${dt.getUTCDate()} ${MONTHS[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`;
+  // Epoch ms is an instant; it is rendered in ONE fixed zone so the same
+  // invoice never shows two different dates to two people - the business's
+  // zone, not UTC. In UTC a payment made between midnight and 05:30 in India
+  // was printed under "Paid" as the day before, beside an issue date (already
+  // taken from businessDate) saying the day it actually happened.
+  const [y, m, d] = businessDate(ms, tz).split("-");
+  return `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`;
 }
 
 // Kept as a name of its own because the paid date is an instant (epoch ms) while

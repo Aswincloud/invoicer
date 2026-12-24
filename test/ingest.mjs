@@ -326,6 +326,8 @@ section("the invoice reads correctly");
   ok("…and numbered in the year it was paid in", ny.inv.number.startsWith("AP-2027-") && ny.inv.issue_date === "2027-01-01", ny.inv.number);
   const utc = buildInvoice({ ...order, paid_at: Date.parse("2027-03-31T19:00:00Z") }, order.receipt, USER, "UTC");
   ok("BUSINESS_TIMEZONE moves the business elsewhere", utc.inv.issue_date === "2027-03-31", utc.inv.issue_date);
+  const secs = buildInvoice({ ...order, paid_at: Date.parse("2027-03-31T19:00:00Z") / 1000 }, order.receipt, USER);
+  ok("a paid_at given in seconds is not an invoice from 1970", secs.inv.issue_date === "2027-04-01" && secs.inv.number.startsWith("AP-2027-"), `${secs.inv.issue_date} ${secs.inv.number}`);
   const bogus = buildInvoice({ ...order, paid_at: Date.parse("2027-03-31T19:00:00Z") }, order.receipt, USER, "Not/AZone");
   ok("an unknown zone falls back instead of failing the order", bogus.inv.issue_date === "2027-04-01", bogus.inv.issue_date);
   ok("notes cite the order", inv.notes.includes("AP-1a2b3c4d"), inv.notes);
@@ -928,6 +930,12 @@ section("shipment: no usable mobile → skipped, never guessed");
   const b = await (await ingestShipment(await signedShipment(SHIP()), env)).json();
   ok("skipped for want of a number", b.whatsapp === "skipped" && /mobile/.test(b.why || ""), JSON.stringify(b));
   ok("nothing sent", env._wa.length === 0);
+  // The shipment is a fact about the order with or without a message: it used
+  // to be dropped here, so the invoice never showed as shipped or got tracked.
+  const row = env.DB._db.invoices[0];
+  ok("…but the shipment is still recorded", !!row.shipped_at && !!row.tracking_id && !!row.courier, JSON.stringify([row.shipped_at, row.tracking_id, row.courier]));
+  const d = await (await ingestShipment(await signedShipment(SHIP({ kind: "delivered" })), env)).json();
+  ok("…and so is the delivery", d.whatsapp === "skipped" && !!row.delivered_at && env._wa.length === 0, JSON.stringify(d));
 }
 
 section("shipment-combined: several orders, one parcel, ONE WhatsApp");

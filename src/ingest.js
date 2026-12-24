@@ -144,8 +144,15 @@ export async function ingestOrder(request, env) {
   const id = uid();
   const t = now();
 
+  // The invoice and its rows go in as ONE batch, which D1 runs as a single
+  // transaction. As two steps, a failure between them left an invoice with a
+  // total and no line items - and because the row existed, every retry from
+  // the shop was answered "duplicate" and nothing ever repaired it.
+  const itemStmt = env.DB.prepare(
+    "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
+  );
   try {
-    await env.DB.prepare(
+    await env.DB.batch([env.DB.prepare(
       `INSERT INTO invoices (id,user_id,business_id,number,issue_date,due_date,currency,tax_mode,tax_rate,
          discount_pct,shipping,shipping_mode,round_off,status,notes,client_name,client_email,
          client_addr,client_gst,client_phone,total,source,source_ref,created_at,updated_at)
@@ -156,7 +163,7 @@ export async function ingestOrder(request, env) {
       inv.tax_rate, inv.discount_pct, inv.shipping, inv.shipping_mode, inv.round_off,
       inv.status, inv.notes, inv.client_name, inv.client_email, inv.client_addr,
       inv.client_gst, inv.client_phone, total, "shop", receipt, t, t,
-    ).run();
+    ), ...items.map((it, i) => itemStmt.bind(uid(), id, i, it.description, it.qty, it.rate))]);
   } catch (e) {
     // The UNIQUE index fired: a concurrent delivery won the race. That is the
     // index doing its job, not an error — return the invoice that won.
@@ -168,12 +175,6 @@ export async function ingestOrder(request, env) {
     }
     throw e;
   }
-
-  const stmt = env.DB.prepare(
-    "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
-  );
-  const batch = items.map((it, i) => stmt.bind(uid(), id, i, it.description, it.qty, it.rate));
-  if (batch.length) await env.DB.batch(batch);
 
   // ── send it ──
   //
@@ -353,9 +354,13 @@ export async function ingestShipment(request, env) {
   // or the customer reads "your order from us". The test that caught that stays.
   await attachBusiness(env, inv);
 
-  if (!waConfigured(env)) return json({ ok: true, whatsapp: "skipped", why: "whatsapp not configured" });
+  // Why no message can go out, if none can. Decided here but acted on only
+  // AFTER the shipment is recorded below: an order whose mobile was unusable
+  // (or a deployment without WhatsApp) used to return before the courier,
+  // tracking number and dates were stored, so the invoice never showed as
+  // shipped, the cron never tracked it and the chat bot had nothing to say.
   const to = toE164(inv.client_phone);
-  if (!to) return json({ ok: true, whatsapp: "skipped", why: "no valid mobile on the order" });
+  const noSend = !waConfigured(env) ? "whatsapp not configured" : !to ? "no valid mobile on the order" : "";
 
   if (kind === "shipped") {
     if (inv.wa_shipped_message_id) return json({ ok: true, whatsapp: "already_sent" });
@@ -370,6 +375,7 @@ export async function ingestShipment(request, env) {
     await env.DB.prepare(
       `UPDATE invoices SET courier=?, tracking_id=?, shipped_at=COALESCE(shipped_at, ?), updated_at=? WHERE id=?`
     ).bind(courier.id || courier.name, awb, now(), now(), inv.id).run();
+    if (noSend) return json({ ok: true, whatsapp: "skipped", why: noSend });
 
     const res = await sendTemplate(env, buildShippedMessage(env, { to, inv, courier: courier.id, courierName: courier.name, awb }));
     if (!res.ok) {
@@ -387,6 +393,7 @@ export async function ingestShipment(request, env) {
   await env.DB.prepare(
     "UPDATE invoices SET delivered_at=COALESCE(delivered_at, ?), track_status='delivered', updated_at=? WHERE id=?"
   ).bind(now(), now(), inv.id).run();
+  if (noSend) return json({ ok: true, whatsapp: "skipped", why: noSend });
   const res = await sendTemplate(env, buildDeliveredMessage(env, { to, inv }));
   if (!res.ok) {
     console.error("shop whatsapp delivered failed", receipt, res.status, res.error);
@@ -524,7 +531,13 @@ export function buildInvoice(b, receipt, user, tz) {
   // able to.
   const bare = receipt.replace(/^AP-/, "");
   // The date and the year are the BUSINESS's calendar, not UTC - see businessDate.
-  const issueDate = businessDate(Number(b?.paid_at) || now(), tz);
+  // paid_at is epoch milliseconds, but Razorpay's own timestamps are seconds
+  // and one passed through unconverted would date the invoice 1970 and number
+  // it AP-1970-…. Nothing real is paid before 1973 (1e11 ms), so a value that
+  // small is seconds.
+  const paidRaw = Number(b?.paid_at);
+  const paidMs = paidRaw > 0 && paidRaw < 1e11 ? paidRaw * 1000 : paidRaw;
+  const issueDate = businessDate(paidMs || now(), tz);
   const year = issueDate.slice(0, 4);
   const number = `AP-${year}-${bare}`.toUpperCase();
 

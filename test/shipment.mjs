@@ -181,6 +181,15 @@ import { amountsIn, hintMatches } from "../src/shipment.js";
     ["an amount among a phone, a pincode and a date still matches",
        hintMatches({ client_name: "", total: 1299.5 }, ["9876543210", "605001", "paid 1300 on 19/9"]), "amount"],
     ["the same figure repeated is one candidate",  hintMatches({ client_name: "", total: 350 }, ["350", "350", "350", "350", "350", "350", "350 rupees"]), "amount"],
+    // …nor a list of names: the ceiling that applies to figures applies to words.
+    ["a long list of names is not a name",         hintMatches(inv, [Array.from({ length: 60 }, (_, i) => "name" + i).join(" ") + " vennila"]), ""],
+    ["an ordinary chatty message still matches",   hintMatches(inv, ["hello, I ordered a dragon print last week and it has not come yet", "it was billed to Vennila, can you check where it is please"]), "name"],
+    // A title that opens the billed name is not the customer's name.
+    ["a title alone does not verify",              hintMatches({ client_name: "Mrs Lakshmi Narayanan", total: 0 }, ["my mrs asked me to check"]), ""],
+    ["…the name after the title does",             hintMatches({ client_name: "Mrs Lakshmi Narayanan", total: 0 }, ["this is lakshmi"]), "name"],
+    ["…and so does the whole name, title included", hintMatches({ client_name: "Dr Anand", total: 0 }, ["Dr Anand here"]), "name"],
+    ["a title with only an initial after it is still the name", hintMatches({ client_name: "Sri R", total: 0 }, ["this is sri"]), "name"],
+    ["given names that look like titles still match",           hintMatches({ client_name: "Selvi R", total: 0 }, ["hi this is selvi"]), "name"],
   ];
   console.log("\n— quoted-invoice verification —");
   let bad = 0;

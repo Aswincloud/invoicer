@@ -120,15 +120,61 @@ const ask = (email) => call("/api/auth/request", { method: "POST", headers: { or
     check("links: …so the next real attempt goes through", (await ask("unlucky@example.com")).status === 200);
   }
 
+  // The provider being unreachable is the same failure, not a crash.
+  {
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => { throw new TypeError("network connection lost"); };
+    const r = await ask("offline@example.com");
+    globalThis.fetch = real;
+    check("links: an unreachable email service is a 502 and leaves no token", r.status === 502 &&
+      db.prepare("SELECT COUNT(*) n FROM login_tokens WHERE email='offline@example.com'").get().n === 0, `${r.status}`);
+  }
+
   // Race two requests on one link: exactly one session.
   const token = db.prepare("SELECT token FROM login_tokens WHERE email='new@example.com' LIMIT 1").get().token;
   const before = count("sessions");
-  const [a, b] = await Promise.all([call("/api/auth/verify?token=" + token), call("/api/auth/verify?token=" + token)]);
+  // Opening the link signs nobody in and spends nothing: scanners and link
+  // previews fetch every URL in an email, and that used to use the link up.
+  const confirmPost = (tok, headers = { origin: BASE }) => worker.fetch(new Request(BASE + "/api/auth/verify", {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+    body: new URLSearchParams({ token: tok }).toString() }), env, { waitUntil() {} });
+  {
+    const s0 = count("sessions");
+    const pages = [];
+    for (let i = 0; i < 3; i++) pages.push(await call("/api/auth/verify?token=" + token));
+    const html = await pages[2].text();
+    check("verify: opening the link (three times, as a scanner would) is a page, not a sign-in",
+      pages.every((p) => p.status === 200 && !p.headers.get("set-cookie")) && count("sessions") === s0 &&
+      db.prepare("SELECT used_at FROM login_tokens WHERE token=?").get(token).used_at == null);
+    check("verify: the page names the account and posts the token back to us",
+      html.includes("new@example.com") && html.includes('method="post" action="/api/auth/verify"') && html.includes(`value="${token}"`));
+    check("verify: the page is uncacheable, unindexed and leaks no referrer",
+      pages[2].headers.get("cache-control") === "no-store" && pages[2].headers.get("referrer-policy") === "same-origin" && /noindex/.test(pages[2].headers.get("x-robots-tag") || ""));
+    const x = await confirmPost(token, { origin: "https://other.example.com" });
+    check("verify: another site cannot press the button", x.status === 403 && count("sessions") === s0 &&
+      db.prepare("SELECT used_at FROM login_tokens WHERE token=?").get(token).used_at == null, `${x.status}`);
+    // What a browser sends when a page's referrer policy hides the origin.
+    const nul = await confirmPost(token, { origin: "null" });
+    check("verify: an opaque origin is refused too", nul.status === 403 && count("sessions") === s0, `${nul.status}`);
+    const hostile = await call("/api/auth/verify?token=" + encodeURIComponent('"><script>alert(1)</script>'));
+    check("verify: a made-up token is a redirect, and never echoed", hostile.status === 302 && hostile.headers.get("location") === "/?auth=invalid");
+  }
+  const [a, b] = await Promise.all([confirmPost(token), confirmPost(token)]);
   const locs = [a, b].map((r) => r.headers.get("location")).sort();
   check("verify: two requests racing on one link mint one session", count("sessions") === before + 1 && locs.join() === "/?auth=invalid,/?auth=ok", locs.join());
   check("verify: only the winner gets a cookie", [a, b].filter((r) => r.headers.get("set-cookie")).length === 1);
   check("verify: the address was lowercased into one account", db.prepare("SELECT COUNT(*) n FROM users WHERE email='new@example.com'").get().n === 1);
-  check("verify: a used link is refused", (await call("/api/auth/verify?token=" + token)).headers.get("location") === "/?auth=invalid");
+  check("verify: a used link is refused, as a page and as a post", (await call("/api/auth/verify?token=" + token)).headers.get("location") === "/?auth=invalid" &&
+    (await confirmPost(token)).headers.get("location") === "/?auth=invalid");
+  {
+    // The dashboard's own JSON shape works too, and a JSON post from elsewhere does not.
+    await ask("json@example.com");
+    const tk = db.prepare("SELECT token FROM login_tokens WHERE email='json@example.com'").get().token;
+    const r2 = await call("/api/auth/verify", { method: "POST", headers: { origin: BASE }, body: { token: tk } });
+    check("verify: a same-origin JSON post signs in as well", r2.status === 303 && r2.headers.get("location") === "/?auth=ok" && !!r2.headers.get("set-cookie"), `${r2.status}`);
+    const r3 = await call("/api/auth/verify", { method: "POST", headers: { origin: BASE }, body: {} });
+    check("verify: a post with no token is refused", r3.headers.get("location") === "/?auth=invalid" && !r3.headers.get("set-cookie"));
+  }
 
   // The overall ceiling: 40 an hour across every address.
   db.exec("DELETE FROM login_tokens");
@@ -140,6 +186,47 @@ const ask = (email) => call("/api/auth/request", { method: "POST", headers: { or
   check("links: at the overall ceiling the next is 429 with Retry-After", r.status === 429 && r.headers.get("retry-after") === "900", `${r.status}`);
   db.exec("UPDATE login_tokens SET created_at = created_at - 3700000");
   check("links: the ceiling lifts once the hour has passed", (await ask("fresh2@example.com")).status === 200);
+}
+
+// ── access policy ──────────────────────────────────────────────────
+// ACCESS_MODE governs who may sign in. The OAuth callback always applied it;
+// the magic link has to as well, or "owners only" is only for OAuth.
+{
+  db.exec("DELETE FROM login_tokens");
+  const strict = { ...env, ACCESS_MODE: "owners", OWNER_EMAILS: "owner@example.com" };
+  const askAs = (e, email) => worker.fetch(new Request(BASE + "/api/auth/request",
+    { method: "POST", headers: { origin: BASE }, body: JSON.stringify({ email }) }), e, { waitUntil() {} });
+  sent.length = 0;
+  let r = await askAs(strict, "stranger@example.com");
+  check("policy: owners-only refuses a stranger's magic link", r.status === 403 && sent.length === 0 && count("login_tokens") === 0, `${r.status}`);
+  r = await askAs(strict, "Owner@Example.com");
+  check("policy: owners-only still serves an owner", r.status === 200 && sent.length === 1, `${r.status}`);
+  r = await askAs({ ...env, ACCESS_MODE: "public" }, "anyone@example.com");
+  check("policy: public mode serves anyone, as before", r.status === 200, `${r.status}`);
+
+  // A link sent while the site was open, opened after it was restricted.
+  const t = Date.now(), usersBefore = count("users"), sessionsBefore = count("sessions");
+  db.prepare("INSERT INTO login_tokens (token,email,created_at,expires_at) VALUES ('early','stranger@example.com',?,?)").run(t, t + 60_000);
+  r = await worker.fetch(new Request(BASE + "/api/auth/verify", { method: "POST",
+    headers: { origin: BASE, "content-type": "application/x-www-form-urlencoded" }, body: "token=early" }), strict, { waitUntil() {} });
+  check("policy: a link issued before the restriction creates no account and no session",
+    r.headers.get("location") === "/?auth=denied" && !r.headers.get("set-cookie") &&
+    count("users") === usersBefore && count("sessions") === sessionsBefore, r.headers.get("location"));
+
+  // Valid JSON that is not an object is an ordinary 400, not a 500.
+  for (const raw of ["null", "[1]", "7", '{"email":5}']) {
+    r = await worker.fetch(new Request(BASE + "/api/auth/request", { method: "POST", headers: { origin: BASE }, body: raw }), env, { waitUntil() {} });
+    check(`body: ${raw} is a 400`, r.status === 400, `${r.status}`);
+  }
+  db.exec("DELETE FROM login_tokens");
+}
+
+// ── HEAD on the Worker's own pages ─────────────────────────────────
+{
+  let r = await call("/i/not-a-real-token", { method: "HEAD" });
+  check("head: a share link answers HEAD itself (was handed to the static assets)", r.status === 404 && r.headers.get("x-robots-tag") === "noindex, nofollow", `${r.status}`);
+  r = await call("/pay", { method: "HEAD" });
+  check("head: /pay answers HEAD like GET", r.status === 200 && /text\/html/.test(r.headers.get("content-type") || ""), `${r.status}`);
 }
 
 // ── errors ─────────────────────────────────────────────────────────

@@ -94,6 +94,50 @@ function wireSettings(){
 }
 document.addEventListener("DOMContentLoaded", wireSettings);
 
+/* Keyboard focus for every dialog (sign-in, WhatsApp, Settings, My Invoices).
+
+   They are shown and hidden by flipping `hidden` on their scrim from several
+   places, so this watches that attribute rather than asking each opener to
+   remember. Opening moves focus into the dialog - it used to stay on the
+   button behind the scrim, where Tab walked the page underneath and Enter
+   pressed things nobody could see. Tab is kept inside while it is open, and
+   closing hands focus back to whatever opened it. */
+function wireDialogFocus(){
+  const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const stops = (scrim) => [...scrim.querySelectorAll(FOCUSABLE)].filter(visible);
+  const openers = new WeakMap();
+
+  document.querySelectorAll(".modal-scrim").forEach((scrim) => {
+    const dialog = scrim.querySelector('[role="dialog"]') || scrim;
+    if(!dialog.hasAttribute("tabindex")) dialog.setAttribute("tabindex", "-1");
+
+    new MutationObserver(() => {
+      if(!scrim.hidden){
+        if(!scrim.contains(document.activeElement)) openers.set(scrim, document.activeElement);
+        // The dialog itself, not its first control: a screen reader then reads
+        // the title, and nothing is activated by a stray Enter. An opener that
+        // focuses a field of its own (sign-in's email box) still wins.
+        if(!scrim.contains(document.activeElement)) dialog.focus({preventScroll:true});
+      } else {
+        const back = openers.get(scrim); openers.delete(scrim);
+        const lost = !document.activeElement || document.activeElement === document.body || scrim.contains(document.activeElement);
+        if(back && lost && document.contains(back) && visible(back)) back.focus({preventScroll:true});
+      }
+    }).observe(scrim, {attributes:true, attributeFilter:["hidden"]});
+
+    scrim.addEventListener("keydown", (e) => {
+      if(e.key !== "Tab") return;
+      const list = stops(scrim);
+      if(!list.length){ e.preventDefault(); return; }
+      const first = list[0], last = list[list.length-1], at = document.activeElement;
+      if(e.shiftKey && (at === first || at === dialog)){ e.preventDefault(); last.focus(); }
+      else if(!e.shiftKey && at === last){ e.preventDefault(); first.focus(); }
+    });
+  });
+}
+document.addEventListener("DOMContentLoaded", wireDialogFocus);
+
 /* ── My Invoices dashboard ─────────────────────────────────────── */
 function invAmt(cur, total){
   const n = Number(total)||0;
@@ -102,27 +146,67 @@ function invAmt(cur, total){
 }
 function invDate(s){ return s || "—"; }
 
-async function openInvoices(){
-  if(!ME) return;
+/* The list is fetched a page at a time and can be searched. It used to be the
+   newest 200 with no way past them, so an older invoice could not be reopened
+   at all once the account had more.
+
+   Every load takes a number and only the newest may touch the list: typing
+   fires requests that can come back out of order. */
+const INV_PAGE = 50;
+let invLoadSeq = 0, invSearchTimer = null;
+
+async function loadInvoices(append){
   const box = $("invList");
-  box.innerHTML = `<div class="inv-loading">Loading…</div>`;
-  $("invModal").hidden = false;
+  const seq = ++invLoadSeq;
+  const q = $("invSearch").value.trim();
+  const last = append ? box.lastInvoice : null;
+  const moreBtn = box.querySelector(".inv-more");
+  if(append && moreBtn){ moreBtn.disabled = true; moreBtn.textContent = "Loading…"; }
+  if(!append) box.innerHTML = `<div class="inv-loading" role="status">${q ? "Searching…" : "Loading…"}</div>`;
   try{
-    const { invoices } = await api("/invoices");
-    renderInvoiceList(invoices || []);
+    const qs = new URLSearchParams({ limit: String(INV_PAGE) });
+    if(q) qs.set("q", q);
+    if(last){ qs.set("before", String(last.created_at)); qs.set("beforeId", last.id); }
+    const r = await api("/invoices?"+qs);
+    if(seq !== invLoadSeq) return;
+    renderInvoiceList(r.invoices || [], { append: !!append, more: !!r.more, q });
   }catch(e){
-    box.innerHTML = `<div class="inv-empty">Couldn't load invoices: ${esc(e.message)}</div>`;
+    if(seq !== invLoadSeq) return;
+    if(append && moreBtn){ moreBtn.disabled = false; moreBtn.textContent = "Couldn't load — try again"; }
+    else box.innerHTML = `<div class="inv-empty">Couldn't load invoices: ${esc(e.message)}</div>`;
   }
 }
-function closeInvoices(){ $("invModal").hidden = true; }
 
-function renderInvoiceList(list){
+async function openInvoices(){
+  if(!ME) return;
+  $("invSearch").value = "";
+  $("invModal").hidden = false;
+  await loadInvoices(false);
+}
+function closeInvoices(){ $("invModal").hidden = true; invLoadSeq++; clearTimeout(invSearchTimer); }
+
+function renderInvoiceList(list, { append = false, more = false, q = "" } = {}){
   const box = $("invList");
-  if(!list.length){
-    box.innerHTML = `<div class="inv-empty">No saved invoices yet.<br>Create one, then hit <b>Save</b>.</div>`;
-    return;
+  const old = box.querySelector(".inv-more"); if(old) old.remove();
+  if(!append){
+    box.innerHTML = ""; box.lastInvoice = null;
+    if(!list.length){
+      // Built with textContent: the search text is whatever was typed.
+      const empty = document.createElement("div"); empty.className = "inv-empty";
+      if(q) empty.textContent = "No invoices match “"+q+"”.";
+      else empty.innerHTML = `No saved invoices yet.<br>Create one, then hit <b>Save</b>.`;
+      box.appendChild(empty);
+      return;
+    }
   }
-  box.innerHTML = "";
+  if(list.length) box.lastInvoice = list[list.length-1];
+  const tail = () => {
+    if(!more) return;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "btn ghost inv-more"; b.textContent = "Show older invoices";
+    b.onclick = () => loadInvoices(true);
+    box.appendChild(b);
+  };
   list.forEach(inv => {
     const st = (inv.status||"").toUpperCase();
     const row = document.createElement("div");
@@ -149,6 +233,7 @@ function renderInvoiceList(list){
     row.querySelector(".del").onclick   = () => deleteSavedInvoice(inv, row);
     box.appendChild(row);
   });
+  tail();
 }
 
 /* Copy the invoice's public pay link to the clipboard.
@@ -250,6 +335,7 @@ async function openInvoiceInEditor(id){
     (items.length ? items : [{description:"",qty:1,rate:""}]).forEach(it =>
       addItem(it.description||"", String(it.qty ?? ""), it.rate!=null ? String(it.rate) : ""));
     render();
+    SAVED_FORM = JSON.stringify(collect());   // what the server holds; see core.js
     closeInvoices();
     window.scrollTo({top:0, behavior:"smooth"});
     return true;
@@ -276,13 +362,18 @@ async function deleteSavedInvoice(inv, row){
   try{
     await api("/invoices/"+inv.id,{method:"DELETE"});
     row.remove();
-    if(!$("invList").querySelector(".inv-row"))
-      $("invList").innerHTML = `<div class="inv-empty">No saved invoices yet.</div>`;
+    // The page on screen is empty, which is not the same as there being no
+    // invoices: older ones, or ones outside the search, may remain.
+    if(!$("invList").querySelector(".inv-row")) loadInvoices(false);
   }catch(e){ alert("Delete failed: "+e.message); }
 }
 
 function wireInvoices(){
   $("btnInvoices").onclick = openInvoices;
+  $("invSearch").addEventListener("input", () => {
+    clearTimeout(invSearchTimer);
+    invSearchTimer = setTimeout(() => loadInvoices(false), 250);
+  });
   $("invClose").onclick = closeInvoices;
   $("invModal").onclick = (e)=>{ if(e.target===$("invModal")) closeInvoices(); };
 }

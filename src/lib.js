@@ -130,15 +130,27 @@ export async function sendEmail(env, { to, subject, html, text, fromName, attach
     .map((a) => String(a || "").trim()).filter((a) => isEmail(a) && !lower.has(a.toLowerCase()));
   if (blind.length) payload.bcc = blind;
   if (Array.isArray(attachments) && attachments.length) payload.attachments = attachments;
-  const r = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-      "User-Agent": "invoicer/1.0 (+cloudflare-worker)",
-    },
-    body: JSON.stringify(payload),
-  });
+  // Never throws, like every other sender here: callers branch on `ok`. A
+  // network failure used to escape as an exception instead - a 500 from the
+  // sign-in form with its link still counted against the address, and an
+  // order ingest that failed after the invoice was stored, which the shop's
+  // retry then saw as a duplicate and never emailed.
+  let r;
+  try {
+    r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        "User-Agent": "invoicer/1.0 (+cloudflare-worker)",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (e) {
+    const timedOut = e?.name === "TimeoutError" || e?.name === "AbortError";
+    return { ok: false, status: 0, error: timedOut ? "the email service did not answer in time" : "could not reach the email service" };
+  }
   if (r.ok) return { ok: true, id: (await r.json().catch(() => ({}))).id };
   return { ok: false, status: r.status, error: await r.text().catch(() => "") };
 }

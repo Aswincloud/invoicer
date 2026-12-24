@@ -159,7 +159,9 @@ export async function startPayLink(request, env, body) {
 
   return json({
     orderId: rzp.order.id, amount: v.amountPaise, keyId: publicKeyId(env), ref,
-    prefill: { name: v.name, contact: "+" + v.phone, email: v.email },
+    // No mobile given means no contact prefill - not a bare "+", which Checkout
+    // showed in its phone field as if it were the start of a number.
+    prefill: { name: v.name, contact: v.phone ? "+" + v.phone : "", email: v.email },
     business: biz.biz_name || "",
   });
 }
@@ -339,6 +341,10 @@ ${site ? `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" as
     try{ var r=await fetch('/api/pay/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
          o=await r.json(); if(!r.ok||!o.orderId) throw new Error(o.error||'Could not start the payment.'); }
     catch(err){ say(err.message||String(err),'err'); reset(); if(window.turnstile&&ts){try{turnstile.reset()}catch(_){}} return; }
+    // The verification token is single-use and the server has just spent it.
+    // Fetch a fresh one now, so closing Checkout and pressing Pay again (a
+    // changed amount, a second thought) is not refused as unverified.
+    if(window.turnstile&&ts){try{turnstile.reset()}catch(_){}}
     var rzp=new Razorpay({key:o.keyId,order_id:o.orderId,amount:o.amount,currency:'INR',name:o.business||${jsonForScript(bizName)},
       description:f.what.value.slice(0,80),prefill:o.prefill,notes:{ref:o.ref},
       modal:{ondismiss:function(){reset();say('')}},

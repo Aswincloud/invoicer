@@ -149,6 +149,13 @@ let PAY_REF = null;                       // { number, id, at } | null
    the invoice the first press made. */
 let CURRENT_ID = null;
 
+/* The form as the server last had it (JSON of collect()), for the invoice in
+   CURRENT_ID: set when one is opened and after each save. Email compares the
+   form against it, because the server builds the email from the STORED invoice
+   while the attached PDF is drawn from the form - with unsaved edits the
+   client received two documents with two different totals. */
+let SAVED_FORM = null;
+
 /* The UPI ref as stored, when the invoice open in the editor is PAID and so
    locked against edits — { ref } or null. Save then records a changed UPI ref
    through its own endpoint instead of attempting an edit the server refuses. */
@@ -234,7 +241,16 @@ function fmtDate(value){
   }
   const d = new Date(Number(value));
   if(isNaN(d.getTime())) return String(value);
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  // An instant is shown in the business's zone, the same on every device -
+  // mirrors fmtDate() in src/invoice-html.js. (It was UTC, which put a payment
+  // made before 05:30 in India on the previous day.)
+  try{
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {timeZone:"Asia/Kolkata", year:"numeric", month:"2-digit", day:"2-digit"})
+      .formatToParts(d).map(x => [x.type, x.value]));
+    return `${Number(p.day)} ${MONTHS[Number(p.month)-1]} ${p.year}`;
+  }catch(e){
+    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  }
 }
 const fmtPaidDate = fmtDate;
 

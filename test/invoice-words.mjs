@@ -44,6 +44,11 @@ console.log("\n— dates —");
 eq("stored ISO date", fmtDate("2026-08-12"), "12 Aug 2026");
 eq("single-digit day loses its zero", fmtDate("2026-01-05"), "5 Jan 2026");
 eq("epoch ms", fmtDate(Date.UTC(2026, 7, 11, 8, 29)), "11 Aug 2026");
+// An instant is dated where the business is, not in UTC: 01:00 IST on the 12th
+// is 19:30 UTC on the 11th, and used to print as the 11th under "Paid".
+eq("epoch ms after midnight in India is that day", fmtDate(Date.UTC(2026, 7, 11, 19, 30)), "12 Aug 2026");
+eq("31 Mar 23:30 UTC is 1 Apr at the business", fmtDate(Date.UTC(2026, 2, 31, 23, 30)), "1 Apr 2026");
+eq("another zone can be asked for", fmtDate(Date.UTC(2026, 7, 11, 19, 30), "UTC"), "11 Aug 2026");
 eq("empty stays empty", fmtDate(""), "");
 eq("null stays empty", fmtDate(null), "");
 // The trap: new Date("2026-08-12") is UTC midnight, so a local-time format

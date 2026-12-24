@@ -307,6 +307,11 @@ export async function sendTemplate(env, body) {
  * in Chatwoot, so the support inbox and its bot see what the customer is
  * replying to. X-Aswin-Sender names the sender there; the owner copy is
  * labelled "owner-copy" so it is not recorded as a customer conversation. */
+// Longer than a healthy send ever takes, short enough that a hung connection
+// to Meta or the relay cannot hold a request - or the delivery cron, which
+// sends one message after another - until the runtime gives up on it.
+const SEND_TIMEOUT_MS = 15_000;
+
 async function postMessage(env, body, sender = "invoicer") {
   const ver = env[WA_ENV.version] || "v23.0";
   const base = String(env[WA_ENV.apiBase] || "https://graph.facebook.com").replace(/\/$/, "");
@@ -319,8 +324,11 @@ async function postMessage(env, body, sender = "invoicer") {
                  "Content-Type": "application/json",
                  "X-Aswin-Sender": sender },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
   } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError")
+      return { ok: false, error: "WhatsApp did not answer in time", status: 0 };
     return { ok: false, error: "network: " + (e?.message || e), status: 0 };
   }
   let data = {};

@@ -23,6 +23,9 @@ function envWith(invs, statuses, over = {}) {
       if (!s.startsWith("SELECT * FROM invoices")) return { results: [] };
       // Status filtering is the SQL's job, tested against real SQLite below;
       // this fake only stands in for the delivered_at filter.
+      // The retry query (delivered, message not yet sent) is exercised on real
+      // SQLite at the end of this file; here it finds nothing.
+      if (s.includes("delivered_at IS NOT NULL")) return { results: [] };
       return { results: db.invoices.filter((i) => !i.delivered_at && i.status !== "VOID") };
     },
     async run() {
@@ -99,6 +102,82 @@ check("WhatsApp not configured: nothing sent", t.sent.length === 0);
   await checkDeliveries({ DB: D1, INVOICE_OWNER_EMAIL: "aswin@example.com", SHIPTRACK_BASE_URL: "https://shiptrack.aswincloud.com" });
   check("real SQL: cancelled orders (VOID, ' void ', tab/newline-padded) are not tracked; UNPAID, PAID, DUE are",
         tracked.sort().join() === "AWBA,AWBB,AWBF", tracked.sort().join());
+}
+
+// A delivered message that fails is tried again; a row that throws does not
+// end the run; a lookup that keeps failing does not stay at the head of the
+// queue. Real SQLite again, so the retry query itself is what is under test.
+{
+  const { DatabaseSync } = await import("node:sqlite");
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const sq = new DatabaseSync(":memory:");
+  const dir = new URL("../migrations/", import.meta.url);
+  for (const f of readdirSync(dir).sort()) sq.exec(readFileSync(new URL(f, dir), "utf8"));
+  sq.exec("INSERT INTO users (id,email,created_at) VALUES ('u-1','aswin@example.com',1)");
+  sq.exec("INSERT INTO businesses (id,user_id,biz_name,is_default,created_at) VALUES ('b-1','u-1','Aswin3DPrints',1,1)");
+  const ins = sq.prepare("INSERT INTO invoices (id,user_id,business_id,number,status,courier,tracking_id,shipped_at,client_phone,client_name,created_at,updated_at) VALUES (?,'u-1','b-1',?,'PAID','tpc',?,?,?,'Raagul',1,1)");
+  ins.run("i-A", "A", "AWBA", Date.now() - 86400000, "919876543210");
+  ins.run("i-B", "B", "AWBB", Date.now() - 86400000, "919812345678");
+  let boom = "";            // an invoice id whose writes throw
+  const D1 = { prepare(sql) { const st = sq.prepare(sql); const make = (a) => ({ bind: (...x) => make(x),
+    async all() { return { results: st.all(...a) }; }, async first() { return st.get(...a) ?? null; },
+    async run() { if (boom && a[a.length - 1] === boom) throw new Error("D1_ERROR: storage reset"); const r = st.run(...a); return { meta: { changes: Number(r.changes) } }; } }); return make([]); } };
+  const env = { DB: D1, INVOICE_OWNER_EMAIL: "aswin@example.com", SHIPTRACK_BASE_URL: "https://shiptrack.aswincloud.com", WA_PHONE_NUMBER_ID: "1", WA_ACCESS_TOKEN: "t" };
+  const row = (id) => sq.prepare("SELECT * FROM invoices WHERE id=?").get(id);
+  let track = { AWBA: "delivered", AWBB: "in_transit" }, meta = "down", sent = [], asked = [];
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(String(url));
+    if (u.pathname.startsWith("/api/track/")) {
+      const awb = decodeURIComponent(u.pathname.split("/").pop()); asked.push(awb);
+      if (track[awb] === "fail") return new Response("upstream down", { status: 502 });
+      return new Response(JSON.stringify({ status: track[awb], lastEvent: { timestamp: new Date().toISOString() } }), { status: 200 });
+    }
+    if (meta === "down") return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+    if (meta === "hang") throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    const b = JSON.parse(init.body); sent.push(b);
+    return new Response(JSON.stringify({ messages: [{ id: "wamid." + sent.length }] }), { status: 200 });
+  };
+  const quietE = console.error; console.error = () => {};
+
+  let r = await checkDeliveries(env);
+  check("retry: delivered is recorded even though the message was refused", !!row("i-A").delivered_at && !row("i-A").wa_delivered_at && r.delivered === 1 && r.notified === 0, JSON.stringify(r));
+  r = await checkDeliveries(env);
+  check("retry: not while the row was touched moments ago (a send may be in flight)", r.notified === 0 && r.errors === 0, JSON.stringify(r));
+  const age = () => sq.exec("UPDATE invoices SET updated_at=" + (Date.now() - 6 * 60_000) + " WHERE id='i-A'");
+  age();
+  meta = "hang";
+  r = await checkDeliveries(env);
+  check("retry: a send that times out is an error, not a crash", r.errors >= 1 && !row("i-A").wa_delivered_at, JSON.stringify(r));
+  meta = "up"; asked = [];
+  r = await checkDeliveries(env);
+  check("retry: the next run sends the delivered message that failed", sent.length === 1 && sent[0].template.name === "order_delivered_new" && sent[0].to === "919876543210" && r.notified === 1 && !!row("i-A").wa_delivered_at, JSON.stringify(r));
+  check("retry: …without asking the courier about a delivered parcel again", asked.join() === "AWBB", asked.join());
+  r = await checkDeliveries(env);
+  check("retry: once sent, never again", sent.length === 1 && r.notified === 0);
+
+  // Outside the window (the cron last saw it long ago): left alone.
+  sq.exec("UPDATE invoices SET wa_delivered_at=NULL, wa_delivered_message_id=NULL, track_checked_at=" + (Date.now() - 7 * 3600_000) + " WHERE id='i-A'");
+  await checkDeliveries(env);
+  check("retry: gives up after the window", sent.length === 1);
+  age();
+  sq.exec("UPDATE invoices SET track_checked_at=" + Date.now() + ", status='VOID' WHERE id='i-A'");
+  await checkDeliveries(env);
+  check("retry: never for a cancelled invoice", sent.length === 1);
+
+  // One row's write throwing must not stop the rows behind it.
+  ins.run("i-C", "C", "AWBC", Date.now() - 86400000, "919800000001");
+  sq.exec("UPDATE invoices SET track_checked_at=1 WHERE id='i-B'");       // B is checked first
+  track = { AWBB: "in_transit", AWBC: "out_for_delivery" }; boom = "i-B"; sent = [];
+  r = await checkDeliveries(env);
+  check("robust: a row that throws is counted and the next row is still handled", r.errors === 1 && sent.length === 1 && sent[0].to === "919800000001" && !!row("i-C").wa_ofd_at, JSON.stringify(r));
+  boom = "";
+
+  // A lookup that fails every time is stamped as checked, so it rotates.
+  track = { AWBB: "fail", AWBC: "in_transit" };
+  sq.exec("UPDATE invoices SET track_checked_at=NULL, track_status='in_transit' WHERE id='i-B'");
+  await checkDeliveries(env);
+  check("robust: a failed lookup is stamped as checked but keeps its last good status", row("i-B").track_checked_at > 1 && row("i-B").track_status === "in_transit", JSON.stringify([row("i-B").track_checked_at, row("i-B").track_status]));
+  console.error = quietE;
 }
 
 console.log(failed ? `\n${failed} FAILED` : "\nall passed"); process.exit(failed ? 1 : 0);

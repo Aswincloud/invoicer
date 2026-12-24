@@ -77,6 +77,15 @@ export async function oauthStart(env, provider) {
   });
 }
 
+// The ACCESS_MODE policy, in one place so every way of signing in (OAuth here,
+// magic link in index.js) answers the same question the same way.
+export const signInAllowed = (env, email) => emailAllowed({
+  mode: parseAccessMode(env.ACCESS_MODE),
+  email,
+  owners: env.OWNER_EMAILS,
+  domains: env.ACCESS_DOMAINS,
+});
+
 // GET /api/auth/oauth/:provider/callback → verify relay, apply policy, session.
 export async function oauthCallback(env, provider, request) {
   const clearNonce = cookie(NONCE_COOKIE, "", { del: true });
@@ -103,13 +112,7 @@ export async function oauthCallback(env, provider, request) {
   if (!expectedNonce || expectedNonce !== claims.nonce) return fail("oauth_state");
 
   // Access policy (invoicer = "public": any provider-verified email).
-  const allowed = emailAllowed({
-    mode: parseAccessMode(env.ACCESS_MODE),
-    email: claims.email,
-    owners: env.OWNER_EMAILS,
-    domains: env.ACCESS_DOMAINS,
-  });
-  if (!allowed) return fail("oauth_denied");
+  if (!signInAllowed(env, claims.email)) return fail("oauth_denied");
 
   // Normalize the email the SAME way magic-link does (trim + lowercase), so a
   // provider that returns mixed-case (GitHub/Microsoft) still maps to the one

@@ -2,9 +2,9 @@
 import {
   json, bad, uid, randToken, now, sign, unsign, parseCookies, cookie,
   sendEmail, isEmail, baseUrl, sameOrigin } from "./lib.js";
-import { renderInvoiceEmail, computeTotals, balanceOf, logoAttachment, qrAttachment,
+import { renderInvoiceEmail, computeTotals, balanceOf, esc, logoAttachment, qrAttachment,
          signAttachment, payQrAttachment } from "./invoice-html.js";
-import { providersResponse, oauthStart, oauthCallback } from "./oauth-routes.js";
+import { providersResponse, oauthStart, oauthCallback, signInAllowed } from "./oauth-routes.js";
 import { ingestOrder, ingestShipment, ingestShipmentCombined, ingestPaymentReminder, ingestComeback } from "./ingest.js";
 import { printReceipt, printLabel } from "./print.js";
 import { renderInvoicePdf, toBase64 } from "./invoice-pdf.js";
@@ -79,7 +79,11 @@ async function route(request, env, ctx, url) {
 
   // The public "pay me" page. No token: anyone with the link may open it, and
   // nothing is written until Razorpay confirms a payment - see src/paylink.js.
-  if ((url.pathname === "/pay" || url.pathname === "/pay/") && request.method === "GET") {
+  // HEAD is answered like GET (the runtime drops the body): link-preview and
+  // uptime checkers probe with it, and it used to fall through to the static
+  // assets and come back 404 for a page that exists.
+  const reading = request.method === "GET" || request.method === "HEAD";
+  if ((url.pathname === "/pay" || url.pathname === "/pay/") && reading) {
     try { return await payLinkPage(env); }
     catch (e) { return serverError(e, url.pathname); }
   }
@@ -95,7 +99,7 @@ async function route(request, env, ctx, url) {
   // Public invoice link. Above the assets fallback, which would 404 it — there
   // is no /i/<token> file, the page is rendered from the database.
   const share = url.pathname.match(/^\/i\/([^/]+?)(\/logo|\.pdf)?\/?$/);
-  if (share && request.method === "GET") {
+  if (share && reading) {
     try {
       if (share[2] === "/logo") return await shareLogo(env, share[1]);
       if (share[2] === ".pdf")  return await sharePdf(env, share[1]);
@@ -192,8 +196,19 @@ async function api(request, env, url, ctx) {
   // see src/shipment.js. Reads the body itself, so it stays above the parse.
   if (p === "/api/chat/shipments" && m === "POST") return chatShipmentsHandler(request, env);
 
-  const body = (m === "POST" || m === "PUT" || m === "PATCH")
-    ? await request.json().catch(() => ({})) : {};
+  // Always a plain object: valid JSON that is not one (null, a number, a list)
+  // used to reach handlers that read fields off it and surface as a 500.
+  // JSON everywhere - except the one plain HTML form this Worker serves, the
+  // "Sign in" confirmation (authVerifyPage), which posts a token and nothing
+  // else. It is read as a form for that path only, so no other route starts
+  // accepting a body a cross-site <form> could produce.
+  const isForm = p === "/api/auth/verify" && m === "POST" &&
+    (request.headers.get("content-type") || "").toLowerCase().startsWith("application/x-www-form-urlencoded");
+  const parsed = isForm
+    ? { token: new URLSearchParams(await request.text().catch(() => "")).get("token") || "" }
+    : (m === "POST" || m === "PUT" || m === "PATCH")
+    ? await request.json().catch(() => null) : null;
+  const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 
   // --- public pay endpoints ---
   //
@@ -227,7 +242,8 @@ async function api(request, env, url, ctx) {
 
   // --- public auth endpoints ---
   if (p === "/api/auth/request" && m === "POST") return authRequest(env, body);
-  if (p === "/api/auth/verify"  && m === "GET")  return authVerify(env, url);
+  if (p === "/api/auth/verify"  && m === "GET")  return authVerifyPage(env, url);
+  if (p === "/api/auth/verify"  && m === "POST") return authVerify(env, body);
   if (p === "/api/auth/logout"  && m === "POST") return authLogout(request, env);
   if (p === "/api/auth/providers" && m === "GET") return providersResponse(env);
 
@@ -252,7 +268,7 @@ async function api(request, env, url, ctx) {
     if (m === "PUT")    return updateBusiness(env, user, match[1], body);
     if (m === "DELETE") return deleteBusiness(env, user, match[1]);
   }
-  if (p === "/api/invoices" && m === "GET")  return listInvoices(env, user);
+  if (p === "/api/invoices" && m === "GET")  return listInvoices(env, user, url);
   // Saved customers, for the client-name search; see src/customers.js.
   if (p === "/api/customers" && m === "GET") return searchCustomers(env, user, url);
   if ((match = p.match(/^\/api\/customers\/([^/]+)$/)) && m === "DELETE") return deleteCustomer(env, user, match[1]);
@@ -585,8 +601,13 @@ async function whatsappInvoice(env, user, id, b) {
 
 // ── magic-link auth ──────────────────────────────────────────────
 async function authRequest(env, body) {
-  const email = (body.email || "").trim().toLowerCase();
+  const email = String(body.email ?? "").trim().toLowerCase();
   if (!isEmail(email)) return bad("valid email required");
+  // The same ACCESS_MODE policy the OAuth callback applies. Without it a
+  // deployment restricted to its owners (or a domain) was restricted for
+  // Google/GitHub/Microsoft only: a magic link still created an account for
+  // any address. No-op in "public" mode.
+  if (!signInAllowed(env, email)) return bad("Sign-in is restricted on this site.", 403);
 
   const t = now();
   const recent = await env.DB.prepare(
@@ -611,7 +632,7 @@ async function authRequest(env, body) {
     text: `Sign in to Invoicer:\n${link}\n\nThis link expires in 15 minutes. If you didn't request it, ignore this email.`,
     html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px">
       <h2 style="color:#4f46e5">Sign in to Invoicer</h2>
-      <p>Click the button below to sign in. This link expires in 15 minutes.</p>
+      <p>Click the button below, then confirm on the page that opens. This link expires in 15 minutes.</p>
       <p style="margin:24px 0"><a href="${link}" style="background:#4f46e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold">Sign in</a></p>
       <p style="color:#6b7280;font-size:12px">If the button doesn't work, paste this URL:<br>${link}</p>
       <p style="color:#9ca3af;font-size:11px">Didn't request this? You can safely ignore it.</p></div>`,
@@ -626,11 +647,77 @@ async function authRequest(env, body) {
   return json({ ok: true, message: "Check your email for the sign-in link." });
 }
 
-async function authVerify(env, url) {
-  const token = url.searchParams.get("token") || "";
-  const row = await env.DB.prepare("SELECT * FROM login_tokens WHERE token=?")
-    .bind(token).first();
-  const redirect = (to) => new Response(null, { status: 302, headers: { Location: to } });
+/* GET /api/auth/verify?token= - what the emailed link opens.
+
+   It signs nobody in. It shows which address the link is for and a button;
+   pressing it POSTs the token to authVerify below, and that is the sign-in.
+   Opening the link used to be the sign-in, which went wrong two ways:
+
+   - Mail scanners and link previewers fetch every URL in a message. One GET
+     spent the single-use token, and the person who then clicked was told the
+     link was invalid.
+   - A link is something one person can send another. Whoever opened one made
+     for somebody else's address was silently signed in to THAT account, and
+     anything they then saved - business details, invoices - landed in it.
+     Now the page names the account first, and the POST is covered by the
+     same-origin check, so no other site can press the button for them.
+
+   Nothing is written here: a link that is opened and abandoned stays usable. */
+async function authVerifyPage(env, url) {
+  const token = String(url.searchParams.get("token") || "").slice(0, 200);
+  const row = token
+    ? await env.DB.prepare("SELECT email, used_at, expires_at FROM login_tokens WHERE token=?").bind(token).first()
+    : null;
+  if (!row || row.used_at || row.expires_at < now())
+    return new Response(null, { status: 302, headers: { Location: "/?auth=invalid" } });
+
+  const html = `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Sign in to Invoicer</title>
+<style>
+  :root{color-scheme:light dark}
+  body{margin:0;background:#f4f4f5;color:#18181b;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+  main{max-width:400px;margin:12vh auto 0;padding:0 18px;text-align:center}
+  h1{font-size:21px;margin:0 0 10px}
+  p{margin:0 0 20px;color:#52525b;font-size:15px}
+  b{color:#18181b;word-break:break-all}
+  button{width:100%;padding:14px 20px;font:inherit;font-weight:700;color:#fff;background:#4f46e5;border:0;border-radius:11px;cursor:pointer}
+  button:hover{background:#4338ca}
+  button:focus-visible{outline:3px solid #a5b4fc;outline-offset:2px}
+  .fine{margin-top:18px;font-size:13px;color:#71717a}
+  @media (prefers-color-scheme: dark){
+    body{background:#18181b;color:#fafafa} p{color:#a1a1aa} b{color:#fafafa} .fine{color:#a1a1aa}
+  }
+</style></head><body><main>
+  <h1>Sign in to Invoicer</h1>
+  <p>You are signing in as <b>${esc(row.email)}</b>.</p>
+  <form method="post" action="/api/auth/verify">
+    <input type="hidden" name="token" value="${esc(token)}">
+    <button type="submit" autofocus>Sign in</button>
+  </form>
+  <p class="fine">Not your address, or didn't ask for this? Close this page - nothing happens until you press the button.</p>
+</main></body></html>`;
+  return new Response(html, { status: 200, headers: {
+    "content-type": "text/html; charset=utf-8",
+    "x-robots-tag": "noindex, nofollow",
+    // The token is in this page's URL; it must not travel in a Referer to any
+    // other site. "same-origin", not "no-referrer": under no-referrer a browser
+    // sends the form's POST with "Origin: null", which the same-origin check
+    // in api() rightly refuses - the button would never work.
+    "referrer-policy": "same-origin",
+  } });
+}
+
+/* POST /api/auth/verify - the button on that page. Spends the token and mints
+   the session. Below the same-origin check in api(). */
+async function authVerify(env, body) {
+  const token = String(body.token ?? "").slice(0, 200);
+  const row = token ? await env.DB.prepare("SELECT * FROM login_tokens WHERE token=?")
+    .bind(token).first() : null;
+  // 303: the browser follows with a GET, whatever it sent to get here.
+  const redirect = (to) => new Response(null, { status: 303, headers: { Location: to } });
 
   if (!row || row.used_at || row.expires_at < now())
     return redirect("/?auth=invalid");
@@ -646,6 +733,8 @@ async function authVerify(env, url) {
   // find or create user (case-insensitive match; row.email is already lowercased
   // at request time, and OAuth lowercases too — so both methods share one row).
   const email = (row.email || "").trim().toLowerCase();
+  // Checked again here: the policy may have been tightened after the link was sent.
+  if (!signInAllowed(env, email)) return redirect("/?auth=denied");
   let user = await env.DB.prepare("SELECT * FROM users WHERE lower(email)=?")
     .bind(email).first();
   if (!user) {
@@ -663,7 +752,7 @@ async function authVerify(env, url) {
   const signed = await sign(sid, sessionKey(env));
 
   return new Response(null, {
-    status: 302,
+    status: 303,
     headers: {
       Location: "/?auth=ok",
       "Set-Cookie": cookie(SESSION_COOKIE, signed, { maxAge: SESSION_TTL / 1000 }),
@@ -804,11 +893,42 @@ async function deleteBusiness(env, user, id) {
 }
 
 // ── invoices ─────────────────────────────────────────────────────
-async function listInvoices(env, user) {
+/* GET /api/invoices[?q=&limit=&before=&beforeId=] - newest first.
+
+   The list used to be the newest 200 and nothing else: once an account passed
+   200 invoices (the shop raises one per order) everything older could not be
+   reached from the dashboard at all. Now it can be searched and paged.
+
+   q       matches the invoice number, the client's name or email, the shop
+           order reference, or (3+ digits) the client's mobile
+   limit   rows per page, 1-200; 200 when absent, which is what a cached copy
+           of the old client expects
+   before, beforeId   created_at and id of the last row already shown
+
+   `more` says whether another page exists. */
+async function listInvoices(env, user, url) {
+  const qp = url ? url.searchParams : new URLSearchParams();
+  const raw = String(qp.get("q") || "").trim().slice(0, 60);
+  const like = "%" + raw.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+  const digits = raw.replace(/\D/g, "");
+  const asked = Math.floor(Number(qp.get("limit")));
+  const limit = Number.isFinite(asked) && asked >= 1 ? Math.min(asked, 200) : 200;
+  const before = Number(qp.get("before"));
+  const paged = qp.has("before") && Number.isFinite(before);
+  const beforeId = String(qp.get("beforeId") || "").slice(0, 64);
+
   const { results } = await env.DB.prepare(
-    "SELECT id,number,client_name,issue_date,due_date,status,currency,total,created_at FROM invoices WHERE user_id=? ORDER BY created_at DESC LIMIT 200"
-  ).bind(user.id).all();
-  return json({ invoices: results || [] });
+    `SELECT id,number,client_name,issue_date,due_date,status,currency,total,created_at FROM invoices
+      WHERE user_id = ?
+        AND (? = '' OR lower(number) LIKE ? ESCAPE '\\' OR lower(client_name) LIKE ? ESCAPE '\\'
+             OR lower(client_email) LIKE ? ESCAPE '\\' OR lower(COALESCE(source_ref,'')) LIKE ? ESCAPE '\\'
+             OR (? <> '' AND client_phone LIKE ?))
+        AND (? = 0 OR created_at < ? OR (created_at = ? AND id < ?))
+      ORDER BY created_at DESC, id DESC LIMIT ?`
+  ).bind(user.id, raw, like, like, like, like, digits.length >= 3 ? digits : "", "%" + digits + "%",
+         paged ? 1 : 0, paged ? before : 0, paged ? before : 0, beforeId, limit + 1).all();
+  const rows = results || [];
+  return json({ invoices: rows.slice(0, limit), more: rows.length > limit });
 }
 
 /* The editable half of an invoice, read off a request body.
@@ -824,17 +944,26 @@ async function listInvoices(env, user) {
 const STATUSES = new Set(["UNPAID", "PAID", "DUE", "DRAFT", "VOID"]);
 const cleanStatus = (s) => String(s ?? "").trim().toUpperCase() || "UNPAID";
 
+// Free text off a request body: always a string (a number or an object where
+// text was expected used to throw, or reach D1 as something it cannot bind),
+// and bounded, so one save cannot park megabytes in a row every list reads.
+// The ceilings are far above anything a real invoice carries.
+const text = (v, max) => (v == null || typeof v === "object" ? "" : String(v)).slice(0, max);
+// A finite number or 0. JSON happily carries 1e999, which parses to Infinity.
+const num = (v) => { const n = +v; return Number.isFinite(n) ? n : 0; };
+const MAX_LINE_ITEMS = 200;
+
 function invoiceFields(b) {
   return {
-    number: b.number || "", issue_date: b.issueDate || "", due_date: b.dueDate || "",
+    number: text(b.number, 60), issue_date: text(b.issueDate, 20), due_date: text(b.dueDate, 20),
     // A symbol or a short code. Rendering escapes it; the clamp just keeps a
     // pasted paragraph out of every money column.
-    currency: String(b.currency || "₹").trim().slice(0, 8) || "₹", tax_mode: b.taxMode || "gst",
-    tax_rate: +b.taxRate || 0, discount_pct: +b.discount || 0,
-    shipping: +b.shipping || 0, shipping_mode: (b.shippingMode || "").slice(0, 60),
+    currency: text(b.currency || "₹", 40).trim().slice(0, 8) || "₹", tax_mode: text(b.taxMode, 20) || "gst",
+    tax_rate: num(b.taxRate), discount_pct: num(b.discount),
+    shipping: num(b.shipping), shipping_mode: text(b.shippingMode, 60),
     // A fee, like shipping, not a line item. Snapshot with its label so a later
     // change to the business default cannot reword an invoice already sent.
-    packaging: +b.packaging || 0, packaging_label: (b.packagingLabel || "").slice(0, 60),
+    packaging: num(b.packaging), packaging_label: text(b.packagingLabel, 60),
     // Stored as 0/1 so SQLite keeps it an INTEGER, and snapshot per invoice: the
     // total column is computed with it, so a later toggle must not change what
     // an already-sent invoice re-renders as.
@@ -842,21 +971,29 @@ function invoiceFields(b) {
     // Per-invoice pay-QR switch, snapshotted for the same reason. ABSENT means
     // on: an older client or the shop ingest sends nothing and must not lose it.
     show_pay_qr: (b.showPayQr === false || b.showPayQr === 0) ? 0 : 1,
-    status: cleanStatus(b.status), notes: b.notes || "",
-    client_name: b.clName || "", client_email: b.clEmail || "",
+    status: cleanStatus(b.status), notes: text(b.notes, 5000),
+    client_name: text(b.clName, 200), client_email: text(b.clEmail, 200),
     // Normalised to E.164 digits on the way in, or "" - never a raw string a
     // later send would have to guess at. See toE164.
     client_phone: toE164(b.clPhone),
-    client_addr: b.clAddr || "", client_gst: b.clGst || "",
+    client_addr: text(b.clAddr, 1000), client_gst: text(b.clGst, 40),
     // A thank-you, not a charge. Deliberately NOT read by computeTotals, so it
     // cannot move the amount due or the taxable value in either direction.
-    gift_code: String(b.giftCode || "").trim().slice(0, 60),
-    gift_amount: +b.giftAmount || 0,
+    gift_code: text(b.giftCode, 200).trim().slice(0, 60),
+    gift_amount: num(b.giftAmount),
     // Part-payment collected by hand; see balanceOf in invoice-html.js. Rupees,
     // never negative, rounded to paise. Meaningless once PAID, so not kept then.
-    amount_received: String(b.status || "").toUpperCase() === "PAID" ? 0
-      : Math.max(0, Math.round((+b.amountReceived || 0) * 100) / 100),
+    amount_received: cleanStatus(b.status) === "PAID" ? 0
+      : Math.max(0, Math.round(num(b.amountReceived) * 100) / 100),
   };
+}
+
+// The rows of a save, cleaned once so the total that is computed and the rows
+// that are stored come from the same values.
+function lineItems(raw) {
+  return (Array.isArray(raw) ? raw : []).map((it) => ({
+    description: text(it?.description ?? it?.desc, 1000), qty: num(it?.qty), rate: num(it?.rate),
+  }));
 }
 
 // Line items are replaced wholesale rather than diffed: they have no stable
@@ -868,7 +1005,7 @@ async function writeLineItems(env, invoiceId, items) {
     "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
   );
   const batch = items.map((it, i) =>
-    stmt.bind(uid(), invoiceId, i, it.description || it.desc || "", +it.qty || 0, +it.rate || 0));
+    stmt.bind(uid(), invoiceId, i, it.description, it.qty, it.rate));
   if (batch.length) await env.DB.batch(batch);
 }
 
@@ -892,7 +1029,8 @@ async function numberTaken(env, user, number, exceptId = null) {
 
 async function createInvoice(env, user, b) {
   const id = uid(); const t = now();
-  const items = Array.isArray(b.items) ? b.items : [];
+  const items = lineItems(b.items);
+  if (items.length > MAX_LINE_ITEMS) return bad(`An invoice can carry at most ${MAX_LINE_ITEMS} line items.`, 400);
   const inv = invoiceFields(b);
   if (!STATUSES.has(inv.status)) return bad("Status must be UNPAID, PAID, DUE, DRAFT or VOID.", 400);
   const upi = cleanUpiRef(b.upiRef);
@@ -971,7 +1109,8 @@ async function updateInvoice(env, user, id, b) {
                "Issue a credit note or a new invoice instead.", 409);
   }
 
-  const items = Array.isArray(b.items) ? b.items : [];
+  const items = lineItems(b.items);
+  if (items.length > MAX_LINE_ITEMS) return bad(`An invoice can carry at most ${MAX_LINE_ITEMS} line items.`, 400);
   const inv = invoiceFields(b);
   if (!STATUSES.has(inv.status)) return bad("Status must be UNPAID, PAID, DUE, DRAFT or VOID.", 400);
   const upi = cleanUpiRef(b.upiRef);
