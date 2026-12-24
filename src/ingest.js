@@ -531,7 +531,13 @@ export function buildInvoice(b, receipt, user, tz) {
   // able to.
   const bare = receipt.replace(/^AP-/, "");
   // The date and the year are the BUSINESS's calendar, not UTC - see businessDate.
-  const issueDate = businessDate(Number(b?.paid_at) || now(), tz);
+  // paid_at is epoch milliseconds, but Razorpay's own timestamps are seconds
+  // and one passed through unconverted would date the invoice 1970 and number
+  // it AP-1970-…. Nothing real is paid before 1973 (1e11 ms), so a value that
+  // small is seconds.
+  const paidRaw = Number(b?.paid_at);
+  const paidMs = paidRaw > 0 && paidRaw < 1e11 ? paidRaw * 1000 : paidRaw;
+  const issueDate = businessDate(paidMs || now(), tz);
   const year = issueDate.slice(0, 4);
   const number = `AP-${year}-${bare}`.toUpperCase();
 
