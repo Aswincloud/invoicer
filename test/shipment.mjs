@@ -188,6 +188,8 @@ import { amountsIn, hintMatches } from "../src/shipment.js";
     ["a title alone does not verify",              hintMatches({ client_name: "Mrs Lakshmi Narayanan", total: 0 }, ["my mrs asked me to check"]), ""],
     ["…the name after the title does",             hintMatches({ client_name: "Mrs Lakshmi Narayanan", total: 0 }, ["this is lakshmi"]), "name"],
     ["…and so does the whole name, title included", hintMatches({ client_name: "Dr Anand", total: 0 }, ["Dr Anand here"]), "name"],
+    ["a title with only an initial after it is still the name", hintMatches({ client_name: "Sri R", total: 0 }, ["this is sri"]), "name"],
+    ["given names that look like titles still match",           hintMatches({ client_name: "Selvi R", total: 0 }, ["hi this is selvi"]), "name"],
   ];
   console.log("\n— quoted-invoice verification —");
   let bad = 0;

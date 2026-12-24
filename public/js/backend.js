@@ -150,6 +150,7 @@ function wireBackend(){
         try{
           await api("/invoices/"+CURRENT_ID+"/upi-ref", {method:"POST", body: JSON.stringify({ upiRef: ref })});
           LOCKED_PAID.ref = ref; $("upiRef").value = ref; render();
+          SAVED_FORM = JSON.stringify(collect());   // the stored invoice now has this reference
           alert(ref ? "UPI reference saved ✓  (UTR "+ref+")" : "UPI reference cleared ✓");
         }catch(e){ alert("Could not save the UPI reference: "+e.message); }
         return;
@@ -365,6 +366,9 @@ function wireBackend(){
         else {
           if(!confirm("This invoice has changes that are not saved yet.\n\nOK — save them and email the updated invoice\nCancel — go back without sending")) return;
           await persistInvoice();
+          // As Save does: once stored as PAID the invoice is locked.
+          if($("status").value === "PAID") LOCKED_PAID = { ref: cleanUpiRef($("upiRef").value) || "", rzp: false };
+          render();
         }
       }
       const id = await sendableId();            // see sendableId: a paid invoice cannot be re-saved

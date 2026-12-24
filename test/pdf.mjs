@@ -379,6 +379,8 @@ section("the currency on the PDF is the invoice's own");
   ok("a dollar invoice says $ with western grouping, never Rs.", usd.includes("($ 1,234,567.50)") && !usd.includes("Rs."));
   const inr = asText(build(INV({ shipping: 0 }), items));
   ok("a rupee invoice still says Rs. with Indian grouping", inr.includes("(Rs. 12,34,567.50)"));
+  const eur = asText(build(INV({ currency: "€", shipping: 0 }), items));
+  ok("a euro invoice says EUR (the fonts have no euro sign), never ?", eur.includes("(EUR 1,234,567.50)") && !eur.includes("(? "));
   const none = asText(build(INV({ currency: "", shipping: 0 }), items));
   ok("an invoice saved before currencies existed reads as rupees", none.includes("(Rs. 12,34,567.50)"));
 }

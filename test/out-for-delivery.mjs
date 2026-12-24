@@ -141,6 +141,10 @@ check("WhatsApp not configured: nothing sent", t.sent.length === 0);
 
   let r = await checkDeliveries(env);
   check("retry: delivered is recorded even though the message was refused", !!row("i-A").delivered_at && !row("i-A").wa_delivered_at && r.delivered === 1 && r.notified === 0, JSON.stringify(r));
+  r = await checkDeliveries(env);
+  check("retry: not while the row was touched moments ago (a send may be in flight)", r.notified === 0 && r.errors === 0, JSON.stringify(r));
+  const age = () => sq.exec("UPDATE invoices SET updated_at=" + (Date.now() - 6 * 60_000) + " WHERE id='i-A'");
+  age();
   meta = "hang";
   r = await checkDeliveries(env);
   check("retry: a send that times out is an error, not a crash", r.errors >= 1 && !row("i-A").wa_delivered_at, JSON.stringify(r));
@@ -155,6 +159,7 @@ check("WhatsApp not configured: nothing sent", t.sent.length === 0);
   sq.exec("UPDATE invoices SET wa_delivered_at=NULL, wa_delivered_message_id=NULL, track_checked_at=" + (Date.now() - 7 * 3600_000) + " WHERE id='i-A'");
   await checkDeliveries(env);
   check("retry: gives up after the window", sent.length === 1);
+  age();
   sq.exec("UPDATE invoices SET track_checked_at=" + Date.now() + ", status='VOID' WHERE id='i-A'");
   await checkDeliveries(env);
   check("retry: never for a cancelled invoice", sent.length === 1);

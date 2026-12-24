@@ -195,8 +195,11 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   // base-14 fonts cannot draw; every other currency used to be printed as
   // "Rs." too, so a $1,200 invoice's PDF said Rs. 1,200.00 beside an email
   // that said $ 1,200.00. Grouping follows the currency, as in the HTML.
+  // The euro sign is the other symbol on the form those fonts lack (it would
+  // print as "?"), so it is written as its code.
   const cur = String(inv.currency || "₹").trim();
-  const money = (n) => (cur === "₹" || cur === "" ? "Rs. " : cur + " ") +
+  const curLabel = cur === "₹" || cur === "" ? "Rs. " : cur === "€" ? "EUR " : cur + " ";
+  const money = (n) => curLabel +
     Number(n || 0).toLocaleString(cur === "₹" || cur === "" ? "en-IN" : "en-US", {
       minimumFractionDigits: 2, maximumFractionDigits: 2,
     });
@@ -518,15 +521,18 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   //
   // Bottom right, above the footer rule, on the LAST page only — a signature
   // block repeated on every page would read as several separate approvals.
-  const sigY = Math.max(y - 26, MARGIN + 66);
+  const images = [];
+  const sig = parseSignature(inv.biz_sign);
+  // The image rises from the rule, so near the top of a fresh page the rule
+  // has to sit low enough for a tall signature to stay on the paper.
+  const sigH = sig ? 132 * (sig.h / sig.w) : 0;
+  const sigY = Math.min(Math.max(y - 26, MARGIN + 66), PAGE_H - MARGIN - sigH);
 
   // The signature itself, sitting ON the rule rather than above it — which is
   // how a signed document looks, and what stops it reading as a second logo.
   // Bottom-aligned a couple of points under the line so descenders cross it.
-  const images = [];
-  const sig = parseSignature(inv.biz_sign);
   if (sig) {
-    const sw = 132, sh = sw * (sig.h / sig.w);
+    const sw = 132, sh = sigH;
     images.push({ name: "Sig", sig });
     p.image("Sig", PAGE_W - MARGIN - sw, sigY - 3, sw, sh, SIGN_INK);
   }

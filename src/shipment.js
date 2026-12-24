@@ -427,8 +427,8 @@ const MAX_NAME_WORDS = 40;
 // Words that open a billed-to name without being the customer's name. The
 // first-word rule skips them: "Mrs Lakshmi Narayanan" is matched on "lakshmi",
 // not on a "mrs" that turns up in anybody's sentence.
-const NOT_A_NAME = new Set(["mr", "mrs", "ms", "miss", "dr", "sri", "shri", "shree", "smt", "thiru", "selvi",
-  "kumari", "sir", "madam", "the", "shop", "store", "new", "prof", "master"]);
+const NOT_A_NAME = new Set(["mr", "mrs", "ms", "miss", "dr", "sri", "shri", "smt", "thiru",
+  "sir", "madam", "the", "shop", "store", "new", "prof"]);
 
 export function hintMatches(inv, hints) {
   const texts = (Array.isArray(hints) ? hints : []).map((h) => String(h || "")).filter(Boolean);
@@ -455,7 +455,8 @@ export function hintMatches(inv, hints) {
       if (typed[i].length >= 3 && typed[i + 1].length >= 3 && typed[i] + typed[i + 1] === whole) return "name";
     }
   }
-  const first = name.find((w) => !NOT_A_NAME.has(w));
+  // Skipped only when a usable word follows; "Sri R" is still matched on "sri".
+  const first = name.find((w) => !NOT_A_NAME.has(w) && w.length >= 3) || name[0];
   if (nameAllowed && first && first.length >= 3 && typed.includes(first)) return "name";
 
   // Amount: the invoice total, to the rupee or exactly. "350" matches 350.00.
@@ -614,6 +615,10 @@ const CRON_BATCH = 25;
 // message that did not go out. Long enough to outlast an outage at Meta or the
 // relay; short enough that a number Meta will never accept is given up on.
 const DELIVERED_RETRY_MS = 6 * 60 * 60 * 1000;
+// ...and how long a row must have been left alone first. The dashboard and the
+// shop mark an order delivered and only THEN send, so a row touched a moment
+// ago may have its message in flight; retrying it now would send a second one.
+const DELIVERED_RETRY_GRACE_MS = 5 * 60 * 1000;
 const IN_TRANSIT_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
 
 /* Every run: for each invoice shipped but not yet delivered, ask ShipTrack.
@@ -673,11 +678,11 @@ export async function checkDeliveries(env) {
       const { results: unsent } = await env.DB.prepare(
         `SELECT * FROM invoices
           WHERE user_id = ? AND delivered_at IS NOT NULL AND wa_delivered_at IS NULL
-            AND track_status = 'delivered' AND track_checked_at > ?
+            AND track_status = 'delivered' AND track_checked_at > ? AND updated_at < ?
             AND client_phone IS NOT NULL AND client_phone <> ''
             AND UPPER(TRIM(COALESCE(status, ''), ' ' || char(9) || char(10) || char(13))) <> 'VOID'
           ORDER BY track_checked_at ASC LIMIT ?`
-      ).bind(owner.id, now() - DELIVERED_RETRY_MS, CRON_BATCH).all();
+      ).bind(owner.id, now() - DELIVERED_RETRY_MS, now() - DELIVERED_RETRY_GRACE_MS, CRON_BATCH).all();
       for (const inv of unsent || []) {
         try { await sendDelivered(env, inv, summary); }
         catch (e) { summary.errors++; console.error("delivered retry failed", inv.number, String(e?.message || e)); }
