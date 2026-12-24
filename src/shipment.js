@@ -419,19 +419,32 @@ const MAX_AMOUNT_CANDIDATES = 6;
 
 const words = (s) => String(s || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
+// The same ceiling for names as for amounts, and for the same reason: "any one
+// matching is enough" must not become "list them all". A customer's few
+// messages hold a few dozen different words; a list of names holds hundreds.
+const MAX_NAME_WORDS = 40;
+
+// Words that open a billed-to name without being the customer's name. The
+// first-word rule skips them: "Mrs Lakshmi Narayanan" is matched on "lakshmi",
+// not on a "mrs" that turns up in anybody's sentence.
+const NOT_A_NAME = new Set(["mr", "mrs", "ms", "miss", "dr", "sri", "shri", "shree", "smt", "thiru", "selvi",
+  "kumari", "sir", "madam", "the", "shop", "store", "new", "prof", "master"]);
+
 export function hintMatches(inv, hints) {
   const texts = (Array.isArray(hints) ? hints : []).map((h) => String(h || "")).filter(Boolean);
   if (!texts.length) return "";
   const joined = texts.join(" \n ");
 
   // Name: the full billed-to name, or its first word when that is 3+ letters
-  // ("Vennila" for "Vennila R"). Two letters would match half the alphabet.
+  // ("Vennila" for "Vennila R"), titles aside. Two letters would match half
+  // the alphabet.
   // Compared word by word, not as a substring of everything typed: "Ram" must
   // not be found inside "program", nor a name assembled across two words.
   const typed = words(joined);
   const name = words(inv.client_name);
   const whole = name.join("");
-  if (whole.length >= 3) {
+  const nameAllowed = new Set(typed).size <= MAX_NAME_WORDS;
+  if (nameAllowed && whole.length >= 3) {
     if (typed.includes(whole)) return "name";                       // "VennilaR"
     for (let i = 0; name.length > 1 && i + name.length <= typed.length; i++) {
       if (name.every((w, k) => typed[i + k] === w)) return "name";  // "vennila r"
@@ -442,7 +455,8 @@ export function hintMatches(inv, hints) {
       if (typed[i].length >= 3 && typed[i + 1].length >= 3 && typed[i] + typed[i + 1] === whole) return "name";
     }
   }
-  if (name[0] && name[0].length >= 3 && typed.includes(name[0])) return "name";
+  const first = name.find((w) => !NOT_A_NAME.has(w));
+  if (nameAllowed && first && first.length >= 3 && typed.includes(first)) return "name";
 
   // Amount: the invoice total, to the rupee or exactly. "350" matches 350.00.
   // The invoice's own number is taken out first - it is what the customer
