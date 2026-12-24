@@ -120,6 +120,16 @@ const ask = (email) => call("/api/auth/request", { method: "POST", headers: { or
     check("links: …so the next real attempt goes through", (await ask("unlucky@example.com")).status === 200);
   }
 
+  // The provider being unreachable is the same failure, not a crash.
+  {
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => { throw new TypeError("network connection lost"); };
+    const r = await ask("offline@example.com");
+    globalThis.fetch = real;
+    check("links: an unreachable email service is a 502 and leaves no token", r.status === 502 &&
+      db.prepare("SELECT COUNT(*) n FROM login_tokens WHERE email='offline@example.com'").get().n === 0, `${r.status}`);
+  }
+
   // Race two requests on one link: exactly one session.
   const token = db.prepare("SELECT token FROM login_tokens WHERE email='new@example.com' LIMIT 1").get().token;
   const before = count("sessions");

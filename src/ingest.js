@@ -144,8 +144,15 @@ export async function ingestOrder(request, env) {
   const id = uid();
   const t = now();
 
+  // The invoice and its rows go in as ONE batch, which D1 runs as a single
+  // transaction. As two steps, a failure between them left an invoice with a
+  // total and no line items - and because the row existed, every retry from
+  // the shop was answered "duplicate" and nothing ever repaired it.
+  const itemStmt = env.DB.prepare(
+    "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
+  );
   try {
-    await env.DB.prepare(
+    await env.DB.batch([env.DB.prepare(
       `INSERT INTO invoices (id,user_id,business_id,number,issue_date,due_date,currency,tax_mode,tax_rate,
          discount_pct,shipping,shipping_mode,round_off,status,notes,client_name,client_email,
          client_addr,client_gst,client_phone,total,source,source_ref,created_at,updated_at)
@@ -156,7 +163,7 @@ export async function ingestOrder(request, env) {
       inv.tax_rate, inv.discount_pct, inv.shipping, inv.shipping_mode, inv.round_off,
       inv.status, inv.notes, inv.client_name, inv.client_email, inv.client_addr,
       inv.client_gst, inv.client_phone, total, "shop", receipt, t, t,
-    ).run();
+    ), ...items.map((it, i) => itemStmt.bind(uid(), id, i, it.description, it.qty, it.rate))]);
   } catch (e) {
     // The UNIQUE index fired: a concurrent delivery won the race. That is the
     // index doing its job, not an error — return the invoice that won.
@@ -168,12 +175,6 @@ export async function ingestOrder(request, env) {
     }
     throw e;
   }
-
-  const stmt = env.DB.prepare(
-    "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
-  );
-  const batch = items.map((it, i) => stmt.bind(uid(), id, i, it.description, it.qty, it.rate));
-  if (batch.length) await env.DB.batch(batch);
 
   // ── send it ──
   //
