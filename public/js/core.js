@@ -149,6 +149,13 @@ let PAY_REF = null;                       // { number, id, at } | null
    the invoice the first press made. */
 let CURRENT_ID = null;
 
+/* The form as the server last had it (JSON of collect()), for the invoice in
+   CURRENT_ID: set when one is opened and after each save. Email compares the
+   form against it, because the server builds the email from the STORED invoice
+   while the attached PDF is drawn from the form - with unsaved edits the
+   client received two documents with two different totals. */
+let SAVED_FORM = null;
+
 /* The UPI ref as stored, when the invoice open in the editor is PAID and so
    locked against edits — { ref } or null. Save then records a changed UPI ref
    through its own endpoint instead of attempting an edit the server refuses. */

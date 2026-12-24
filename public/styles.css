@@ -411,6 +411,9 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
      on one row can't fit 390px however tight the padding. Let them wrap, and
      drop the label on the two icon-only buttons. */
   .topbar-in{flex-wrap:wrap;padding:10px 14px;gap:9px}
+  /* Wrapped, the bar is three to five rows tall (up to 256px signed in).
+     Pinned, that covered a third of a phone screen for the whole scroll. */
+  .topbar{position:static}
   .actions{flex-wrap:wrap;justify-content:flex-end;flex:1 1 100%;gap:7px}
   .logo-wrap{font-size:16px}
   .who{max-width:100%;font-size:11px;flex:1 1 100%;text-align:right}

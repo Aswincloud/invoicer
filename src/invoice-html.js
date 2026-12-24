@@ -39,7 +39,8 @@ export function plain(cur, n) {
 
 export function computeTotals(inv, items) {
   const subtotal = items.reduce((s, i) => s + (i.qty || 0) * (i.rate || 0), 0);
-  const disc = subtotal * (inv.discount_pct || 0) / 100;
+  // Never more than the whole subtotal - mirrors computeTotals() in money.js.
+  const disc = subtotal * Math.min(100, inv.discount_pct || 0) / 100;
   // Shipping is part of the taxable value (standard GST treatment for freight
   // on a composite supply), so it lands before tax — not after.
   const shipping = +inv.shipping || 0;
@@ -77,7 +78,7 @@ export function computeTotals(inv, items) {
 export function balanceOf(inv, total) {
   const st = String((inv && inv.status) || "").toUpperCase();
   const raw = +(inv && inv.amount_received) || 0;
-  const received = st === "PAID" || st === "VOID" ? 0 : Math.min(Math.max(0, Math.round(raw * 100) / 100), total);
+  const received = st === "PAID" || st === "VOID" ? 0 : Math.min(Math.max(0, Math.round(raw * 100) / 100), Math.max(0, total));
   return { received, balance: Math.round((total - received) * 100) / 100 };
 }
 

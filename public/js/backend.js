@@ -57,8 +57,21 @@ async function openAuthModal(){
   $("authMsg").textContent=""; $("authMsg").className="msg";
   // load configured providers -> render SSO buttons
   const box=$("ssoButtons"); box.innerHTML="";
+  $("ssoDivider").hidden = true;
+  // Prefill the LOGIN email (the identity you sign in as), NOT the business
+  // email printed on invoices — they're different. Use the last email you
+  // logged in with, remembered locally.
+  let last=""; try{ last=localStorage.getItem(LOGIN_EMAIL_KEY)||""; }catch(e){}   // storage can be blocked
+  $("magicEmail").value = (ME && ME.email) || last;
+  // Shown before the provider list is fetched, not after: on a slow connection
+  // the click looked dead, and pressing again queued a second set of buttons.
+  $("authModal").hidden=false;
+  setTimeout(()=>$("magicEmail").focus(),50);
+  const turn = openAuthModal.turn = (openAuthModal.turn||0)+1;
   let provs=[];
   try{ provs=(await api("/auth/providers")).providers||[]; }catch(e){}
+  if(turn !== openAuthModal.turn) return;      // a newer open owns the list
+  box.innerHTML="";
   provs.forEach(p=>{
     // broker returns {id,name}; tolerate a bare "id" string too.
     const id = typeof p==="string" ? p : p.id;
@@ -72,13 +85,6 @@ async function openAuthModal(){
     box.appendChild(a);
   });
   $("ssoDivider").hidden = provs.length===0;
-  // Prefill the LOGIN email (the identity you sign in as), NOT the business
-  // email printed on invoices — they're different. Use the last email you
-  // logged in with, remembered locally.
-  let last=""; try{ last=localStorage.getItem(LOGIN_EMAIL_KEY)||""; }catch(e){}   // storage can be blocked
-  $("magicEmail").value = (ME && ME.email) || last;
-  $("authModal").hidden=false;
-  setTimeout(()=>$("magicEmail").focus(),50);
 }
 function closeAuthModal(){ $("authModal").hidden=true; }
 
@@ -116,16 +122,25 @@ function wireBackend(){
      /profile here — collect() has no biz fields and would blank them out.) */
   async function persistInvoice(){
     const body = JSON.stringify(collect());
-    if(CURRENT_ID){
-      const r = await api("/invoices/"+CURRENT_ID, {method:"PUT", body});
-      return { id: CURRENT_ID, total: r.total };
+    // Which invoice the form held when the request left. If New or another
+    // invoice was opened while it was in flight, the reply is about a form
+    // that is no longer on screen and must not re-point the editor: the next
+    // Save would have written this form over the invoice just created.
+    const was = CURRENT_ID, no = $("invNo").value;
+    const still = () => CURRENT_ID === was && $("invNo").value === no;
+    if(was){
+      const r = await api("/invoices/"+was, {method:"PUT", body});
+      if(still()) SAVED_FORM = body;
+      return { id: was, total: r.total };
     }
     const r = await api("/invoices", {method:"POST", body});
-    CURRENT_ID = r.id;
+    if(still()){ CURRENT_ID = r.id; SAVED_FORM = body; }
     return r;
   }
 
-  $("btnSave").onclick = async () => {
+  // withBusy (receipt.js): disabled while the request is out, so a double
+  // press cannot send two saves - or, below, two emails.
+  $("btnSave").onclick = () => withBusy($("btnSave"), "Saving…", async () => {
     // A paid invoice is locked, but its UPI reference is not part of the
     // document: record a new or corrected one on its own.
     if(CURRENT_ID && LOCKED_PAID && !LOCKED_PAID.rzp){
@@ -155,7 +170,7 @@ function wireBackend(){
       // that rather than burying it in "Save failed".
       alert("Save failed: "+e.message);
     }
-  };
+  });
   /* Sending is not editing.
 
      A PAID invoice cannot be saved - updateInvoice refuses with a 409, on
@@ -336,16 +351,28 @@ function wireBackend(){
       }
     };
   }
-  $("btnEmail").onclick = async () => {
+  $("btnEmail").onclick = () => withBusy($("btnEmail"), "Sending…", async () => {
     const to = prompt("Send invoice to (client email):", $("clEmail").value||"");
     if(!to) return;
     try{
+      // The email body is the STORED invoice; the attachment is drawn from the
+      // form. With edits that were never saved the two disagree, so settle it
+      // first: save them (when the invoice can still be edited), or attach the
+      // server's own PDF of the stored invoice instead of the form's.
+      let formPdf = true;
+      if(CURRENT_ID && SAVED_FORM !== null && JSON.stringify(collect()) !== SAVED_FORM){
+        if(LOCKED_PAID) formPdf = false;
+        else {
+          if(!confirm("This invoice has changes that are not saved yet.\n\nOK — save them and email the updated invoice\nCancel — go back without sending")) return;
+          await persistInvoice();
+        }
+      }
       const id = await sendableId();            // see sendableId: a paid invoice cannot be re-saved
-      const pdfBase64 = await tryRenderPdf();   // attach PDF if it renders
+      const pdfBase64 = formPdf ? await tryRenderPdf() : "";   // "" = the server renders the stored invoice
       await api("/invoices/"+id+"/email",{method:"POST",body:JSON.stringify({to, pdfBase64})});
-      alert("Invoice emailed to "+to+" ✓"+(pdfBase64?" (PDF attached)":""));
+      alert("Invoice emailed to "+to+" ✓ (PDF attached)");
     }catch(e){ alert("Email failed: "+e.message); }
-  };
+  });
 
   const q=new URLSearchParams(location.search).get("auth");
   // Whatever the outcome, take it out of the address bar first - left there,

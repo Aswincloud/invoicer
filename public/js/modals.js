@@ -94,6 +94,50 @@ function wireSettings(){
 }
 document.addEventListener("DOMContentLoaded", wireSettings);
 
+/* Keyboard focus for every dialog (sign-in, WhatsApp, Settings, My Invoices).
+
+   They are shown and hidden by flipping `hidden` on their scrim from several
+   places, so this watches that attribute rather than asking each opener to
+   remember. Opening moves focus into the dialog - it used to stay on the
+   button behind the scrim, where Tab walked the page underneath and Enter
+   pressed things nobody could see. Tab is kept inside while it is open, and
+   closing hands focus back to whatever opened it. */
+function wireDialogFocus(){
+  const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const stops = (scrim) => [...scrim.querySelectorAll(FOCUSABLE)].filter(visible);
+  const openers = new WeakMap();
+
+  document.querySelectorAll(".modal-scrim").forEach((scrim) => {
+    const dialog = scrim.querySelector('[role="dialog"]') || scrim;
+    if(!dialog.hasAttribute("tabindex")) dialog.setAttribute("tabindex", "-1");
+
+    new MutationObserver(() => {
+      if(!scrim.hidden){
+        if(!scrim.contains(document.activeElement)) openers.set(scrim, document.activeElement);
+        // The dialog itself, not its first control: a screen reader then reads
+        // the title, and nothing is activated by a stray Enter. An opener that
+        // focuses a field of its own (sign-in's email box) still wins.
+        if(!scrim.contains(document.activeElement)) dialog.focus({preventScroll:true});
+      } else {
+        const back = openers.get(scrim); openers.delete(scrim);
+        const lost = !document.activeElement || document.activeElement === document.body || scrim.contains(document.activeElement);
+        if(back && lost && document.contains(back) && visible(back)) back.focus({preventScroll:true});
+      }
+    }).observe(scrim, {attributes:true, attributeFilter:["hidden"]});
+
+    scrim.addEventListener("keydown", (e) => {
+      if(e.key !== "Tab") return;
+      const list = stops(scrim);
+      if(!list.length){ e.preventDefault(); return; }
+      const first = list[0], last = list[list.length-1], at = document.activeElement;
+      if(e.shiftKey && (at === first || at === dialog)){ e.preventDefault(); last.focus(); }
+      else if(!e.shiftKey && at === last){ e.preventDefault(); first.focus(); }
+    });
+  });
+}
+document.addEventListener("DOMContentLoaded", wireDialogFocus);
+
 /* ── My Invoices dashboard ─────────────────────────────────────── */
 function invAmt(cur, total){
   const n = Number(total)||0;
@@ -105,7 +149,7 @@ function invDate(s){ return s || "—"; }
 async function openInvoices(){
   if(!ME) return;
   const box = $("invList");
-  box.innerHTML = `<div class="inv-loading">Loading…</div>`;
+  box.innerHTML = `<div class="inv-loading" role="status">Loading…</div>`;
   $("invModal").hidden = false;
   try{
     const { invoices } = await api("/invoices");
@@ -250,6 +294,7 @@ async function openInvoiceInEditor(id){
     (items.length ? items : [{description:"",qty:1,rate:""}]).forEach(it =>
       addItem(it.description||"", String(it.qty ?? ""), it.rate!=null ? String(it.rate) : ""));
     render();
+    SAVED_FORM = JSON.stringify(collect());   // what the server holds; see core.js
     closeInvoices();
     window.scrollTo({top:0, behavior:"smooth"});
     return true;

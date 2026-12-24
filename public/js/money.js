@@ -70,7 +70,9 @@ function readItems(){
 // ── totals ───────────────────────────────────────────────────────
 function computeTotals(items){
   const subtotal = items.reduce((s,i)=>s+i.amt,0);
-  const disc = subtotal * num($("discount").value)/100;
+  // Never more than the whole subtotal: 150 typed here (the field's max="100"
+  // does not stop typing) printed a negative total. Mirrors the server.
+  const disc = subtotal * Math.min(100, num($("discount").value))/100;
   // Shipping joins the taxable value (GST treatment for freight), so tax applies
   // to it — mirrors computeTotals() in src/invoice-html.js.
   const shipping = num($("shipping").value);
@@ -102,7 +104,7 @@ function computeTotals(items){
 function balanceOf(total){
   const st = fld("status").toUpperCase();
   const raw = num($("amountReceived").value);
-  const received = (st === "PAID" || st === "VOID") ? 0 : Math.min(Math.max(0, Math.round(raw * 100) / 100), total);
+  const received = (st === "PAID" || st === "VOID") ? 0 : Math.min(Math.max(0, Math.round(raw * 100) / 100), Math.max(0, total));
   return { received, balance: Math.round((total - received) * 100) / 100 };
 }
 
