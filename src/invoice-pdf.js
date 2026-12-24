@@ -113,7 +113,10 @@ function addressLines(s, maxW, size) {
 // case — "Temple Gopuram — Two-Tone (Large)" is wider than the description
 // column, and letting it run would collide with the Qty figures.
 function fit(s, maxW, size, bold = false) {
-  let out = String(s ?? "");
+  // Nothing on an A4 line is 300 characters wide. Without the cut, the loop
+  // below is quadratic in the length, and a pasted wall of text cost seconds
+  // of CPU on a page anyone holding a share link can request.
+  let out = String(s ?? "").slice(0, 300);
   if (textWidth(out, size, bold) <= maxW) return out;
   while (out.length > 1 && textWidth(out + "...", size, bold) > maxW) {
     out = out.slice(0, -1);
@@ -188,14 +191,33 @@ class Page {
 // Takes the same (inv, items, totals) the HTML renderer does, so the two cannot
 // disagree about what is on the invoice.
 export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) {
-  const money = (n) => "Rs. " + Number(n || 0).toLocaleString("en-IN", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  });
+  // The invoice's own currency. "Rs." stands in for the rupee sign, which the
+  // base-14 fonts cannot draw; every other currency used to be printed as
+  // "Rs." too, so a $1,200 invoice's PDF said Rs. 1,200.00 beside an email
+  // that said $ 1,200.00. Grouping follows the currency, as in the HTML.
+  const cur = String(inv.currency || "₹").trim();
+  const money = (n) => (cur === "₹" || cur === "" ? "Rs. " : cur + " ") +
+    Number(n || 0).toLocaleString(cur === "₹" || cur === "" ? "en-IN" : "en-US", {
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    });
 
   const pages = [];
   let p = new Page();
   pages.push(p);
   let y = PAGE_H - MARGIN;
+
+  // Start a new page unless `space` points still fit above the footer. Only
+  // the item table used to break; the totals, the amount in words, the notes
+  // and the gift card were drawn wherever y had got to, so on a long invoice
+  // they ran through the footer and off the bottom of the page - the TOTAL
+  // row included - while the email showed them all.
+  const FLOOR = MARGIN + 30;                       // the footer rule sits at MARGIN + 22
+  const ensure = (space) => {
+    if (y - space >= FLOOR) return;
+    p = new Page();
+    pages.push(p);
+    y = PAGE_H - MARGIN;
+  };
 
   // ── header ──
   p.text(MARGIN, y - 10, inv.biz_name || "Your Business", { size: 16, bold: true });
@@ -299,6 +321,17 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   }
 
   // ── totals ──
+  //
+  // Kept together: every row that will be drawn is counted first, and the
+  // whole block moves to a new page if it does not fit under the items.
+  {
+    const rows = (itemUnits(items) ? 1 : 0) + 1 + (totals.disc ? 1 : 0) +
+      (totals.shipping || inv.shipping_mode ? 1 : 0) + (totals.packaging ? 1 : 0) +
+      ((totals.disc || totals.shipping || totals.packaging) && totals.taxRows.length ? 1 : 0) +
+      totals.taxRows.length + (Math.abs(totals.round) >= 0.005 ? 1 : 0);
+    const received = balanceOf(inv, totals.total).received;
+    ensure(10 + rows * 14 + 10 + 26 + (received ? 30 : 0) + 30);   // + the words beside it
+  }
   y -= 10;
   const labelX = PAGE_W - MARGIN - 150;
   const totRow = (label, val, opts = {}) => {
@@ -376,21 +409,26 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
 
   // ── notes ──
   if (inv.notes) {
+    ensure(12 + 11);                       // the heading and at least one line
     p.text(MARGIN, y, "NOTES / TERMS", { size: 7.5, bold: true, color: "0.36 0.39 0.45" });
     y -= 12;
+    const noteLine = (line) => {
+      ensure(11);
+      p.text(MARGIN, y, line, { size: 8.5, color: "0.36 0.39 0.45" });
+      y -= 11;
+    };
     // Wrap by measured width rather than character count, so a long note does
     // not run off the page.
     for (const para of String(inv.notes).split("\n")) {
       let line = "";
       for (const word of para.split(/\s+/)) {
         const next = line ? line + " " + word : word;
-        if (textWidth(next, 8.5) > CONTENT_W) {
-          p.text(MARGIN, y, line, { size: 8.5, color: "0.36 0.39 0.45" });
-          y -= 11;
+        if (line && textWidth(next, 8.5) > CONTENT_W) {
+          noteLine(line);
           line = word;
         } else line = next;
       }
-      if (line) { p.text(MARGIN, y, line, { size: 8.5, color: "0.36 0.39 0.45" }); y -= 11; }
+      if (line) noteLine(fit(line, CONTENT_W, 8.5));   // one unbroken word wider than the page
     }
   }
 
@@ -401,6 +439,7 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   // code is redeemable by whoever reads it.
   const gift = showGift ? giftBlock(inv) : null;
   if (gift) {
+    ensure(6 + 12 + 13 + 11 + 8);
     y -= 6;
     p.text(MARGIN, y, "A LITTLE SOMETHING FOR YOU",
            { size: 7.5, bold: true, color: "0.36 0.39 0.45" });
@@ -446,6 +485,11 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   // receipt so the three cannot drift.
   const payQr = wantsPayQr(inv) ? qrMatrix(payQrText(inv)) : null;
   const orderQr = qrMatrix(inv.qr_url);
+
+  // The QRs and the signature are pinned no lower than a fixed height, so when
+  // the text above already reaches below that they were drawn over it. Give
+  // the pair a new page instead once the overlap would be more than a line.
+  ensure(payQr || orderQr ? 66 : 50);
 
   if (payQr || orderQr) {
     const BOX = 78;                                   // ~27mm including quiet zone

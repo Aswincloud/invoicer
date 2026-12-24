@@ -315,6 +315,74 @@ section("base64 encoding for the email attachment");
 // Written for test/pdf-verify.sh, which runs pdftotext and pypdf over them. That
 // is the check that matters: an independent parser reading the numbers back.
 writeFileSync("/tmp/pdftest-simple.pdf", build(INV(), ITEMS));
+// ── nothing is drawn off the page ─────────────────────────────────
+//
+// Only the item table used to start a new page. The totals, the amount in
+// words and the notes were drawn wherever the pen had got to - through the
+// footer and below the paper's edge on a long invoice, TOTAL included.
+section("long invoices: every line of text lands on the page, above the footer");
+{
+  // [page, y, text] for every string drawn.
+  const drawn = (bytes) => {
+    const out = [];
+    asText(bytes).split("stream\n").slice(1).forEach((chunk, page) => {
+      const body = chunk.split("endstream")[0];
+      for (const m of body.matchAll(/ (-?[\d.]+) Td \((.*?)\) Tj ET/g)) out.push([page, Number(m[1]), m[2]]);
+    });
+    return out;
+  };
+  const FOOT_RULE = 48 + 22;     // MARGIN + 22; only the footer line itself sits below it
+  const busy = (n, notes) => {
+    const inv = INV({ tax_mode: "gst", tax_rate: 18, discount_pct: 5, shipping: 60, shipping_mode: "Courier",
+      packaging: 25, round_off: 1, status: "UNPAID", amount_received: 100, notes,
+      biz_phone: "+91 98765 43210" });
+    const items = Array.from({ length: n }, (_, i) => ({ description: `Item number ${i + 1}`, qty: 1, rate: 149.37 }));
+    return { inv, items, pdf: build(inv, items) };
+  };
+  const notes4 = "Line one of the terms.\nLine two of the terms.\nLine three.\nLine four.";
+
+  let worst = null, lostTotal = 0, lostNotes = 0, lostWords = 0;
+  for (let n = 1; n <= 75; n++) {
+    const { pdf } = busy(n, notes4);
+    const d = drawn(pdf);
+    const body = d.filter(([, , t]) => !/^Page \d+ of \d+$/.test(t) && !t.startsWith("AswinPrints  "));
+    const low = Math.min(...body.map(([, y]) => y));
+    if (worst === null || low < worst) worst = low;
+    if (!d.some(([, y, t]) => t === "TOTAL" && y > FOOT_RULE)) lostTotal++;
+    if (!d.some(([, y, t]) => t === "BALANCE DUE" && y > FOOT_RULE)) lostTotal++;
+    if (!d.some(([, y, t]) => t === "Line four." && y > FOOT_RULE)) lostNotes++;
+    if (!d.some(([, y, t]) => t === "AMOUNT IN WORDS" && y > FOOT_RULE)) lostWords++;
+  }
+  ok("1 to 75 items: nothing is drawn at or below the footer rule", worst > FOOT_RULE, `lowest y ${worst}`);
+  ok("…TOTAL and BALANCE DUE are on the page every time", lostTotal === 0, `${lostTotal} missing`);
+  ok("…so are the amount in words and the last line of the notes", lostNotes === 0 && lostWords === 0, `${lostNotes}/${lostWords}`);
+
+  const long = busy(3, Array.from({ length: 90 }, (_, i) => `Clause ${i + 1} of the terms and conditions.`).join("\n"));
+  const dl = drawn(long.pdf);
+  ok("a 90-line note continues on a second page instead of running off the first",
+     dl.filter(([, , t]) => t.startsWith("Clause ")).length === 90 &&
+     dl.every(([, y, t]) => !t.startsWith("Clause ") || y > FOOT_RULE) &&
+     new Set(dl.map(([pg]) => pg)).size >= 2);
+
+  const one = drawn(build(INV(), ITEMS));
+  ok("an ordinary invoice is still one page", new Set(one.map(([pg]) => pg)).size === 1 && asText(build(INV(), ITEMS)).includes("/Count 1"));
+
+  const t0 = Date.now();
+  build(INV({ notes: "x".repeat(60000) }), [{ description: "y".repeat(80000), qty: 1, rate: 1 }]);
+  ok("an absurdly long description or unbroken note renders promptly", Date.now() - t0 < 1500, `${Date.now() - t0} ms`);
+}
+
+section("the currency on the PDF is the invoice's own");
+{
+  const items = [{ description: "Consulting", qty: 1, rate: 1234567.5 }];
+  const usd = asText(build(INV({ currency: "$", shipping: 0 }), items));
+  ok("a dollar invoice says $ with western grouping, never Rs.", usd.includes("($ 1,234,567.50)") && !usd.includes("Rs."));
+  const inr = asText(build(INV({ shipping: 0 }), items));
+  ok("a rupee invoice still says Rs. with Indian grouping", inr.includes("(Rs. 12,34,567.50)"));
+  const none = asText(build(INV({ currency: "", shipping: 0 }), items));
+  ok("an invoice saved before currencies existed reads as rupees", none.includes("(Rs. 12,34,567.50)"));
+}
+
 writeFileSync("/tmp/pdftest-multipage.pdf",
   build(INV(), Array.from({ length: 40 }, (_, i) =>
     ({ description: `Item number ${i + 1}`, qty: 2, rate: 149.5 }))));

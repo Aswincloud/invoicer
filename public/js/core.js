@@ -241,7 +241,16 @@ function fmtDate(value){
   }
   const d = new Date(Number(value));
   if(isNaN(d.getTime())) return String(value);
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  // An instant is shown in the business's zone, the same on every device -
+  // mirrors fmtDate() in src/invoice-html.js. (It was UTC, which put a payment
+  // made before 05:30 in India on the previous day.)
+  try{
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {timeZone:"Asia/Kolkata", year:"numeric", month:"2-digit", day:"2-digit"})
+      .formatToParts(d).map(x => [x.type, x.value]));
+    return `${Number(p.day)} ${MONTHS[Number(p.month)-1]} ${p.year}`;
+  }catch(e){
+    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  }
 }
 const fmtPaidDate = fmtDate;
 
