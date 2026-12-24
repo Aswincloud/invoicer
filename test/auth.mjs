@@ -142,6 +142,46 @@ const ask = (email) => call("/api/auth/request", { method: "POST", headers: { or
   check("links: the ceiling lifts once the hour has passed", (await ask("fresh2@example.com")).status === 200);
 }
 
+// ── access policy ──────────────────────────────────────────────────
+// ACCESS_MODE governs who may sign in. The OAuth callback always applied it;
+// the magic link has to as well, or "owners only" is only for OAuth.
+{
+  db.exec("DELETE FROM login_tokens");
+  const strict = { ...env, ACCESS_MODE: "owners", OWNER_EMAILS: "owner@example.com" };
+  const askAs = (e, email) => worker.fetch(new Request(BASE + "/api/auth/request",
+    { method: "POST", headers: { origin: BASE }, body: JSON.stringify({ email }) }), e, { waitUntil() {} });
+  sent.length = 0;
+  let r = await askAs(strict, "stranger@example.com");
+  check("policy: owners-only refuses a stranger's magic link", r.status === 403 && sent.length === 0 && count("login_tokens") === 0, `${r.status}`);
+  r = await askAs(strict, "Owner@Example.com");
+  check("policy: owners-only still serves an owner", r.status === 200 && sent.length === 1, `${r.status}`);
+  r = await askAs({ ...env, ACCESS_MODE: "public" }, "anyone@example.com");
+  check("policy: public mode serves anyone, as before", r.status === 200, `${r.status}`);
+
+  // A link sent while the site was open, opened after it was restricted.
+  const t = Date.now(), usersBefore = count("users"), sessionsBefore = count("sessions");
+  db.prepare("INSERT INTO login_tokens (token,email,created_at,expires_at) VALUES ('early','stranger@example.com',?,?)").run(t, t + 60_000);
+  r = await worker.fetch(new Request(BASE + "/api/auth/verify?token=early"), strict, { waitUntil() {} });
+  check("policy: a link issued before the restriction creates no account and no session",
+    r.headers.get("location") === "/?auth=denied" && !r.headers.get("set-cookie") &&
+    count("users") === usersBefore && count("sessions") === sessionsBefore, r.headers.get("location"));
+
+  // Valid JSON that is not an object is an ordinary 400, not a 500.
+  for (const raw of ["null", "[1]", "7", '{"email":5}']) {
+    r = await worker.fetch(new Request(BASE + "/api/auth/request", { method: "POST", headers: { origin: BASE }, body: raw }), env, { waitUntil() {} });
+    check(`body: ${raw} is a 400`, r.status === 400, `${r.status}`);
+  }
+  db.exec("DELETE FROM login_tokens");
+}
+
+// ── HEAD on the Worker's own pages ─────────────────────────────────
+{
+  let r = await call("/i/not-a-real-token", { method: "HEAD" });
+  check("head: a share link answers HEAD itself (was handed to the static assets)", r.status === 404 && r.headers.get("x-robots-tag") === "noindex, nofollow", `${r.status}`);
+  r = await call("/pay", { method: "HEAD" });
+  check("head: /pay answers HEAD like GET", r.status === 200 && /text\/html/.test(r.headers.get("content-type") || ""), `${r.status}`);
+}
+
 // ── errors ─────────────────────────────────────────────────────────
 {
   logged.length = 0;

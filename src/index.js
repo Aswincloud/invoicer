@@ -4,7 +4,7 @@ import {
   sendEmail, isEmail, baseUrl, sameOrigin } from "./lib.js";
 import { renderInvoiceEmail, computeTotals, balanceOf, logoAttachment, qrAttachment,
          signAttachment, payQrAttachment } from "./invoice-html.js";
-import { providersResponse, oauthStart, oauthCallback } from "./oauth-routes.js";
+import { providersResponse, oauthStart, oauthCallback, signInAllowed } from "./oauth-routes.js";
 import { ingestOrder, ingestShipment, ingestShipmentCombined, ingestPaymentReminder, ingestComeback } from "./ingest.js";
 import { printReceipt, printLabel } from "./print.js";
 import { renderInvoicePdf, toBase64 } from "./invoice-pdf.js";
@@ -79,7 +79,11 @@ async function route(request, env, ctx, url) {
 
   // The public "pay me" page. No token: anyone with the link may open it, and
   // nothing is written until Razorpay confirms a payment - see src/paylink.js.
-  if ((url.pathname === "/pay" || url.pathname === "/pay/") && request.method === "GET") {
+  // HEAD is answered like GET (the runtime drops the body): link-preview and
+  // uptime checkers probe with it, and it used to fall through to the static
+  // assets and come back 404 for a page that exists.
+  const reading = request.method === "GET" || request.method === "HEAD";
+  if ((url.pathname === "/pay" || url.pathname === "/pay/") && reading) {
     try { return await payLinkPage(env); }
     catch (e) { return serverError(e, url.pathname); }
   }
@@ -95,7 +99,7 @@ async function route(request, env, ctx, url) {
   // Public invoice link. Above the assets fallback, which would 404 it — there
   // is no /i/<token> file, the page is rendered from the database.
   const share = url.pathname.match(/^\/i\/([^/]+?)(\/logo|\.pdf)?\/?$/);
-  if (share && request.method === "GET") {
+  if (share && reading) {
     try {
       if (share[2] === "/logo") return await shareLogo(env, share[1]);
       if (share[2] === ".pdf")  return await sharePdf(env, share[1]);
@@ -192,8 +196,11 @@ async function api(request, env, url, ctx) {
   // see src/shipment.js. Reads the body itself, so it stays above the parse.
   if (p === "/api/chat/shipments" && m === "POST") return chatShipmentsHandler(request, env);
 
-  const body = (m === "POST" || m === "PUT" || m === "PATCH")
-    ? await request.json().catch(() => ({})) : {};
+  // Always a plain object: valid JSON that is not one (null, a number, a list)
+  // used to reach handlers that read fields off it and surface as a 500.
+  const parsed = (m === "POST" || m === "PUT" || m === "PATCH")
+    ? await request.json().catch(() => null) : null;
+  const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 
   // --- public pay endpoints ---
   //
@@ -585,8 +592,13 @@ async function whatsappInvoice(env, user, id, b) {
 
 // ── magic-link auth ──────────────────────────────────────────────
 async function authRequest(env, body) {
-  const email = (body.email || "").trim().toLowerCase();
+  const email = String(body.email ?? "").trim().toLowerCase();
   if (!isEmail(email)) return bad("valid email required");
+  // The same ACCESS_MODE policy the OAuth callback applies. Without it a
+  // deployment restricted to its owners (or a domain) was restricted for
+  // Google/GitHub/Microsoft only: a magic link still created an account for
+  // any address. No-op in "public" mode.
+  if (!signInAllowed(env, email)) return bad("Sign-in is restricted on this site.", 403);
 
   const t = now();
   const recent = await env.DB.prepare(
@@ -646,6 +658,8 @@ async function authVerify(env, url) {
   // find or create user (case-insensitive match; row.email is already lowercased
   // at request time, and OAuth lowercases too — so both methods share one row).
   const email = (row.email || "").trim().toLowerCase();
+  // Checked again here: the policy may have been tightened after the link was sent.
+  if (!signInAllowed(env, email)) return redirect("/?auth=denied");
   let user = await env.DB.prepare("SELECT * FROM users WHERE lower(email)=?")
     .bind(email).first();
   if (!user) {
@@ -824,17 +838,26 @@ async function listInvoices(env, user) {
 const STATUSES = new Set(["UNPAID", "PAID", "DUE", "DRAFT", "VOID"]);
 const cleanStatus = (s) => String(s ?? "").trim().toUpperCase() || "UNPAID";
 
+// Free text off a request body: always a string (a number or an object where
+// text was expected used to throw, or reach D1 as something it cannot bind),
+// and bounded, so one save cannot park megabytes in a row every list reads.
+// The ceilings are far above anything a real invoice carries.
+const text = (v, max) => (v == null || typeof v === "object" ? "" : String(v)).slice(0, max);
+// A finite number or 0. JSON happily carries 1e999, which parses to Infinity.
+const num = (v) => { const n = +v; return Number.isFinite(n) ? n : 0; };
+const MAX_LINE_ITEMS = 200;
+
 function invoiceFields(b) {
   return {
-    number: b.number || "", issue_date: b.issueDate || "", due_date: b.dueDate || "",
+    number: text(b.number, 60), issue_date: text(b.issueDate, 20), due_date: text(b.dueDate, 20),
     // A symbol or a short code. Rendering escapes it; the clamp just keeps a
     // pasted paragraph out of every money column.
-    currency: String(b.currency || "₹").trim().slice(0, 8) || "₹", tax_mode: b.taxMode || "gst",
-    tax_rate: +b.taxRate || 0, discount_pct: +b.discount || 0,
-    shipping: +b.shipping || 0, shipping_mode: (b.shippingMode || "").slice(0, 60),
+    currency: text(b.currency || "₹", 40).trim().slice(0, 8) || "₹", tax_mode: text(b.taxMode, 20) || "gst",
+    tax_rate: num(b.taxRate), discount_pct: num(b.discount),
+    shipping: num(b.shipping), shipping_mode: text(b.shippingMode, 60),
     // A fee, like shipping, not a line item. Snapshot with its label so a later
     // change to the business default cannot reword an invoice already sent.
-    packaging: +b.packaging || 0, packaging_label: (b.packagingLabel || "").slice(0, 60),
+    packaging: num(b.packaging), packaging_label: text(b.packagingLabel, 60),
     // Stored as 0/1 so SQLite keeps it an INTEGER, and snapshot per invoice: the
     // total column is computed with it, so a later toggle must not change what
     // an already-sent invoice re-renders as.
@@ -842,21 +865,29 @@ function invoiceFields(b) {
     // Per-invoice pay-QR switch, snapshotted for the same reason. ABSENT means
     // on: an older client or the shop ingest sends nothing and must not lose it.
     show_pay_qr: (b.showPayQr === false || b.showPayQr === 0) ? 0 : 1,
-    status: cleanStatus(b.status), notes: b.notes || "",
-    client_name: b.clName || "", client_email: b.clEmail || "",
+    status: cleanStatus(b.status), notes: text(b.notes, 5000),
+    client_name: text(b.clName, 200), client_email: text(b.clEmail, 200),
     // Normalised to E.164 digits on the way in, or "" - never a raw string a
     // later send would have to guess at. See toE164.
     client_phone: toE164(b.clPhone),
-    client_addr: b.clAddr || "", client_gst: b.clGst || "",
+    client_addr: text(b.clAddr, 1000), client_gst: text(b.clGst, 40),
     // A thank-you, not a charge. Deliberately NOT read by computeTotals, so it
     // cannot move the amount due or the taxable value in either direction.
-    gift_code: String(b.giftCode || "").trim().slice(0, 60),
-    gift_amount: +b.giftAmount || 0,
+    gift_code: text(b.giftCode, 200).trim().slice(0, 60),
+    gift_amount: num(b.giftAmount),
     // Part-payment collected by hand; see balanceOf in invoice-html.js. Rupees,
     // never negative, rounded to paise. Meaningless once PAID, so not kept then.
-    amount_received: String(b.status || "").toUpperCase() === "PAID" ? 0
-      : Math.max(0, Math.round((+b.amountReceived || 0) * 100) / 100),
+    amount_received: cleanStatus(b.status) === "PAID" ? 0
+      : Math.max(0, Math.round(num(b.amountReceived) * 100) / 100),
   };
+}
+
+// The rows of a save, cleaned once so the total that is computed and the rows
+// that are stored come from the same values.
+function lineItems(raw) {
+  return (Array.isArray(raw) ? raw : []).map((it) => ({
+    description: text(it?.description ?? it?.desc, 1000), qty: num(it?.qty), rate: num(it?.rate),
+  }));
 }
 
 // Line items are replaced wholesale rather than diffed: they have no stable
@@ -868,7 +899,7 @@ async function writeLineItems(env, invoiceId, items) {
     "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
   );
   const batch = items.map((it, i) =>
-    stmt.bind(uid(), invoiceId, i, it.description || it.desc || "", +it.qty || 0, +it.rate || 0));
+    stmt.bind(uid(), invoiceId, i, it.description, it.qty, it.rate));
   if (batch.length) await env.DB.batch(batch);
 }
 
@@ -892,7 +923,8 @@ async function numberTaken(env, user, number, exceptId = null) {
 
 async function createInvoice(env, user, b) {
   const id = uid(); const t = now();
-  const items = Array.isArray(b.items) ? b.items : [];
+  const items = lineItems(b.items);
+  if (items.length > MAX_LINE_ITEMS) return bad(`An invoice can carry at most ${MAX_LINE_ITEMS} line items.`, 400);
   const inv = invoiceFields(b);
   if (!STATUSES.has(inv.status)) return bad("Status must be UNPAID, PAID, DUE, DRAFT or VOID.", 400);
   const upi = cleanUpiRef(b.upiRef);
@@ -971,7 +1003,8 @@ async function updateInvoice(env, user, id, b) {
                "Issue a credit note or a new invoice instead.", 409);
   }
 
-  const items = Array.isArray(b.items) ? b.items : [];
+  const items = lineItems(b.items);
+  if (items.length > MAX_LINE_ITEMS) return bad(`An invoice can carry at most ${MAX_LINE_ITEMS} line items.`, 400);
   const inv = invoiceFields(b);
   if (!STATUSES.has(inv.status)) return bad("Status must be UNPAID, PAID, DUE, DRAFT or VOID.", 400);
   const upi = cleanUpiRef(b.upiRef);

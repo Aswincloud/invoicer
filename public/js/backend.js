@@ -353,6 +353,7 @@ function wireBackend(){
   if(q) history.replaceState({},"","/");
   if(q && q.startsWith("oauth_")) alert("Sign-in failed: "+q.replace("oauth_","OAuth "));
   else if(q==="invalid") alert("That sign-in link was invalid or expired. Request a new one.");
+  else if(q==="denied") alert("That email address is not allowed to sign in on this site.");
   else if(q==="config") alert("That sign-in method is not set up on this site.");
   refreshMe();
 }
