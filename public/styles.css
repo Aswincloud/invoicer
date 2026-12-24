@@ -371,7 +371,9 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
 .logo-row [hidden]{display:none!important}
 
 /* ── My Invoices dashboard ──────────────────────────────────────── */
-.inv-list{margin-top:16px;display:flex;flex-direction:column;gap:9px;max-height:60vh;overflow:auto}
+.inv-search{width:100%;margin-top:14px}
+.inv-more{align-self:center;margin:4px 0 2px}
+.inv-list{margin-top:12px;display:flex;flex-direction:column;gap:9px;max-height:60vh;overflow:auto}
 .inv-empty,.inv-loading{color:var(--muted);text-align:center;padding:36px 10px;font-size:13px}
 .inv-row{display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:center;
   background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:13px 15px;
@@ -402,7 +404,12 @@ table.lines tbody tr:last-child td{border-bottom:1px solid var(--paper-rule)}
 .inv-badge.VOID{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,var(--line));text-decoration:line-through}
 @media(max-width:560px){
   .inv-row{grid-template-columns:1fr}
-  .inv-right{justify-content:space-between}
+  /* Amount on its own line, the four buttons under it: side by side they were
+     wider than a phone, and Delete was cut off at the edge of the dialog. */
+  .inv-right{justify-content:space-between;flex-wrap:wrap;min-width:0}
+  .inv-amt{white-space:nowrap}
+  .inv-acts{flex-wrap:wrap}
+  .inv-acts .btn{white-space:nowrap}
 }
 
 /* ── Phones ─────────────────────────────────────────────────────── */

@@ -259,7 +259,7 @@ async function api(request, env, url, ctx) {
     if (m === "PUT")    return updateBusiness(env, user, match[1], body);
     if (m === "DELETE") return deleteBusiness(env, user, match[1]);
   }
-  if (p === "/api/invoices" && m === "GET")  return listInvoices(env, user);
+  if (p === "/api/invoices" && m === "GET")  return listInvoices(env, user, url);
   // Saved customers, for the client-name search; see src/customers.js.
   if (p === "/api/customers" && m === "GET") return searchCustomers(env, user, url);
   if ((match = p.match(/^\/api\/customers\/([^/]+)$/)) && m === "DELETE") return deleteCustomer(env, user, match[1]);
@@ -818,11 +818,42 @@ async function deleteBusiness(env, user, id) {
 }
 
 // ── invoices ─────────────────────────────────────────────────────
-async function listInvoices(env, user) {
+/* GET /api/invoices[?q=&limit=&before=&beforeId=] - newest first.
+
+   The list used to be the newest 200 and nothing else: once an account passed
+   200 invoices (the shop raises one per order) everything older could not be
+   reached from the dashboard at all. Now it can be searched and paged.
+
+   q       matches the invoice number, the client's name or email, the shop
+           order reference, or (3+ digits) the client's mobile
+   limit   rows per page, 1-200; 200 when absent, which is what a cached copy
+           of the old client expects
+   before, beforeId   created_at and id of the last row already shown
+
+   `more` says whether another page exists. */
+async function listInvoices(env, user, url) {
+  const qp = url ? url.searchParams : new URLSearchParams();
+  const raw = String(qp.get("q") || "").trim().slice(0, 60);
+  const like = "%" + raw.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+  const digits = raw.replace(/\D/g, "");
+  const asked = Math.floor(Number(qp.get("limit")));
+  const limit = Number.isFinite(asked) && asked >= 1 ? Math.min(asked, 200) : 200;
+  const before = Number(qp.get("before"));
+  const paged = qp.has("before") && Number.isFinite(before);
+  const beforeId = String(qp.get("beforeId") || "").slice(0, 64);
+
   const { results } = await env.DB.prepare(
-    "SELECT id,number,client_name,issue_date,due_date,status,currency,total,created_at FROM invoices WHERE user_id=? ORDER BY created_at DESC LIMIT 200"
-  ).bind(user.id).all();
-  return json({ invoices: results || [] });
+    `SELECT id,number,client_name,issue_date,due_date,status,currency,total,created_at FROM invoices
+      WHERE user_id = ?
+        AND (? = '' OR lower(number) LIKE ? ESCAPE '\\' OR lower(client_name) LIKE ? ESCAPE '\\'
+             OR lower(client_email) LIKE ? ESCAPE '\\' OR lower(COALESCE(source_ref,'')) LIKE ? ESCAPE '\\'
+             OR (? <> '' AND client_phone LIKE ?))
+        AND (? = 0 OR created_at < ? OR (created_at = ? AND id < ?))
+      ORDER BY created_at DESC, id DESC LIMIT ?`
+  ).bind(user.id, raw, like, like, like, like, digits.length >= 3 ? digits : "", "%" + digits + "%",
+         paged ? 1 : 0, paged ? before : 0, paged ? before : 0, beforeId, limit + 1).all();
+  const rows = results || [];
+  return json({ invoices: rows.slice(0, limit), more: rows.length > limit });
 }
 
 /* The editable half of an invoice, read off a request body.

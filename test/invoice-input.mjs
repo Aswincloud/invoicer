@@ -107,6 +107,57 @@ const rows = (id) => db.prepare("SELECT description,qty,rate FROM line_items WHE
   check("a PAID invoice keeps no part-payment, however the status was typed", inv.status === "PAID" && inv.amount_received === 0, `${inv.status} ${inv.amount_received}`);
 }
 
+// ── the list: paged and searchable ─────────────────────────────────
+// It was the newest 200 and nothing else, so an older invoice could not be
+// reached from the dashboard once an account had more.
+{
+  db.exec("DELETE FROM line_items; DELETE FROM invoices");
+  const ins = db.prepare("INSERT INTO invoices (id,user_id,business_id,number,client_name,client_email,client_phone,status,currency,total,source_ref,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'UNPAID','₹',?,?,?,1)");
+  for (let i = 0; i < 230; i++) {
+    // Rows 100-104 share one created_at, to prove paging does not skip ties.
+    const at = 1000 + (i >= 100 && i <= 104 ? 100 : i);
+    ins.run("id" + String(i).padStart(3, "0"), "u1", "b1", "INV-" + String(i).padStart(3, "0"),
+      i === 7 ? "Priya 100%_Sure" : "Client " + i, i === 8 ? "Asha@Example.com" : "", i === 9 ? "919876543210" : "", i, i === 10 ? "AP-1a2b3c4d" : null, at);
+  }
+  db.prepare("INSERT INTO users (id,email,created_at) VALUES ('u2','other@example.com',1)").run();
+  ins.run("other", "u2", null, "INV-007", "Priya Elsewhere", "", "", 1, null, 5000);
+  const get = async (qs) => (await (await worker.fetch(new Request(BASE + "/api/invoices" + qs, { headers: { cookie } }), env, { waitUntil() {} })).json());
+
+  let r = await get("");
+  check("list: no parameters is the newest 200, as an older client expects", r.invoices.length === 200 && r.invoices[0].number === "INV-229" && r.more === true);
+
+  const seen = []; let page = await get("?limit=50"), pages = 1;
+  seen.push(...page.invoices);
+  while (page.more && pages < 20) {
+    const last = page.invoices[page.invoices.length - 1];
+    page = await get(`?limit=50&before=${last.created_at}&beforeId=${last.id}`); pages++;
+    seen.push(...page.invoices);
+  }
+  check("list: paging reaches every invoice exactly once, ties included", seen.length === 230 && new Set(seen.map((x) => x.id)).size === 230 && pages === 5, `${seen.length} rows, ${pages} pages`);
+  check("list: …in newest-first order", seen.every((x, i) => i === 0 || x.created_at <= seen[i - 1].created_at));
+
+  r = await get("?q=inv-042");
+  check("search: by invoice number, any case", r.invoices.length === 1 && r.invoices[0].number === "INV-042" && r.more === false);
+  r = await get("?q=" + encodeURIComponent("asha@example"));
+  check("search: by client email", r.invoices.length === 1 && r.invoices[0].number === "INV-008");
+  r = await get("?q=" + encodeURIComponent("98765 43210"));
+  check("search: by mobile, however it is spaced", r.invoices.length === 1 && r.invoices[0].number === "INV-009");
+  r = await get("?q=ap-1a2b");
+  check("search: by shop order reference", r.invoices.length === 1 && r.invoices[0].number === "INV-010");
+  r = await get("?q=" + encodeURIComponent("100%_s"));
+  check("search: % and _ are matched literally, not as wildcards", r.invoices.length === 1 && r.invoices[0].number === "INV-007", `${r.invoices.length}`);
+  r = await get("?q=" + encodeURIComponent("%"));
+  check("search: a bare % does not match everything", r.invoices.length === 1);
+  r = await get("?q=priya");
+  check("search: never reaches another account's invoices", r.invoices.length === 1 && r.invoices[0].id === "id007");
+  r = await get("?q=client&limit=20");
+  check("search: results page too", r.invoices.length === 20 && r.more === true);
+  r = await get("?q=" + encodeURIComponent("no such thing"));
+  check("search: nothing found is an empty list, not an error", r.invoices.length === 0 && r.more === false);
+  r = await get("?limit=abc&before=xyz");
+  check("list: nonsense parameters fall back to the defaults", r.invoices.length === 200);
+}
+
 console.error = quiet;
 console.log(failed ? `\n${failed} FAILED` : "\nall passed");
 process.exit(failed ? 1 : 0);

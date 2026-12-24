@@ -49,7 +49,7 @@ Local secrets go in `.dev.vars` (git-ignored) — see **Configuration** below.
   signed in, **sync to your account** (D1) so they follow you across devices.
 - **Business logo** — upload once, downscaled to a data-URL, shown atop the
   invoice (preview + PDF).
-- **My Invoices** dashboard — save, reopen to edit, re-download, email, delete.
+- **My Invoices** dashboard — save, search, reopen to edit, re-download, email, delete.
 - **Editing edits.** Reopening an invoice and saving updates it rather than
   creating another; a **paid** invoice is locked, and invoice numbers are unique
   per account. Cancel one with the **VOID** status — the record and its number
