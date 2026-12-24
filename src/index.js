@@ -2,7 +2,7 @@
 import {
   json, bad, uid, randToken, now, sign, unsign, parseCookies, cookie,
   sendEmail, isEmail, baseUrl, sameOrigin } from "./lib.js";
-import { renderInvoiceEmail, computeTotals, balanceOf, logoAttachment, qrAttachment,
+import { renderInvoiceEmail, computeTotals, balanceOf, esc, logoAttachment, qrAttachment,
          signAttachment, payQrAttachment } from "./invoice-html.js";
 import { providersResponse, oauthStart, oauthCallback, signInAllowed } from "./oauth-routes.js";
 import { ingestOrder, ingestShipment, ingestShipmentCombined, ingestPaymentReminder, ingestComeback } from "./ingest.js";
@@ -198,7 +198,15 @@ async function api(request, env, url, ctx) {
 
   // Always a plain object: valid JSON that is not one (null, a number, a list)
   // used to reach handlers that read fields off it and surface as a 500.
-  const parsed = (m === "POST" || m === "PUT" || m === "PATCH")
+  // JSON everywhere - except the one plain HTML form this Worker serves, the
+  // "Sign in" confirmation (authVerifyPage), which posts a token and nothing
+  // else. It is read as a form for that path only, so no other route starts
+  // accepting a body a cross-site <form> could produce.
+  const isForm = p === "/api/auth/verify" && m === "POST" &&
+    (request.headers.get("content-type") || "").toLowerCase().startsWith("application/x-www-form-urlencoded");
+  const parsed = isForm
+    ? { token: new URLSearchParams(await request.text().catch(() => "")).get("token") || "" }
+    : (m === "POST" || m === "PUT" || m === "PATCH")
     ? await request.json().catch(() => null) : null;
   const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 
@@ -234,7 +242,8 @@ async function api(request, env, url, ctx) {
 
   // --- public auth endpoints ---
   if (p === "/api/auth/request" && m === "POST") return authRequest(env, body);
-  if (p === "/api/auth/verify"  && m === "GET")  return authVerify(env, url);
+  if (p === "/api/auth/verify"  && m === "GET")  return authVerifyPage(env, url);
+  if (p === "/api/auth/verify"  && m === "POST") return authVerify(env, body);
   if (p === "/api/auth/logout"  && m === "POST") return authLogout(request, env);
   if (p === "/api/auth/providers" && m === "GET") return providersResponse(env);
 
@@ -623,7 +632,7 @@ async function authRequest(env, body) {
     text: `Sign in to Invoicer:\n${link}\n\nThis link expires in 15 minutes. If you didn't request it, ignore this email.`,
     html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px">
       <h2 style="color:#4f46e5">Sign in to Invoicer</h2>
-      <p>Click the button below to sign in. This link expires in 15 minutes.</p>
+      <p>Click the button below, then confirm on the page that opens. This link expires in 15 minutes.</p>
       <p style="margin:24px 0"><a href="${link}" style="background:#4f46e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold">Sign in</a></p>
       <p style="color:#6b7280;font-size:12px">If the button doesn't work, paste this URL:<br>${link}</p>
       <p style="color:#9ca3af;font-size:11px">Didn't request this? You can safely ignore it.</p></div>`,
@@ -638,11 +647,77 @@ async function authRequest(env, body) {
   return json({ ok: true, message: "Check your email for the sign-in link." });
 }
 
-async function authVerify(env, url) {
-  const token = url.searchParams.get("token") || "";
-  const row = await env.DB.prepare("SELECT * FROM login_tokens WHERE token=?")
-    .bind(token).first();
-  const redirect = (to) => new Response(null, { status: 302, headers: { Location: to } });
+/* GET /api/auth/verify?token= - what the emailed link opens.
+
+   It signs nobody in. It shows which address the link is for and a button;
+   pressing it POSTs the token to authVerify below, and that is the sign-in.
+   Opening the link used to be the sign-in, which went wrong two ways:
+
+   - Mail scanners and link previewers fetch every URL in a message. One GET
+     spent the single-use token, and the person who then clicked was told the
+     link was invalid.
+   - A link is something one person can send another. Whoever opened one made
+     for somebody else's address was silently signed in to THAT account, and
+     anything they then saved - business details, invoices - landed in it.
+     Now the page names the account first, and the POST is covered by the
+     same-origin check, so no other site can press the button for them.
+
+   Nothing is written here: a link that is opened and abandoned stays usable. */
+async function authVerifyPage(env, url) {
+  const token = String(url.searchParams.get("token") || "").slice(0, 200);
+  const row = token
+    ? await env.DB.prepare("SELECT email, used_at, expires_at FROM login_tokens WHERE token=?").bind(token).first()
+    : null;
+  if (!row || row.used_at || row.expires_at < now())
+    return new Response(null, { status: 302, headers: { Location: "/?auth=invalid" } });
+
+  const html = `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Sign in to Invoicer</title>
+<style>
+  :root{color-scheme:light dark}
+  body{margin:0;background:#f4f4f5;color:#18181b;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+  main{max-width:400px;margin:12vh auto 0;padding:0 18px;text-align:center}
+  h1{font-size:21px;margin:0 0 10px}
+  p{margin:0 0 20px;color:#52525b;font-size:15px}
+  b{color:#18181b;word-break:break-all}
+  button{width:100%;padding:14px 20px;font:inherit;font-weight:700;color:#fff;background:#4f46e5;border:0;border-radius:11px;cursor:pointer}
+  button:hover{background:#4338ca}
+  button:focus-visible{outline:3px solid #a5b4fc;outline-offset:2px}
+  .fine{margin-top:18px;font-size:13px;color:#71717a}
+  @media (prefers-color-scheme: dark){
+    body{background:#18181b;color:#fafafa} p{color:#a1a1aa} b{color:#fafafa} .fine{color:#a1a1aa}
+  }
+</style></head><body><main>
+  <h1>Sign in to Invoicer</h1>
+  <p>You are signing in as <b>${esc(row.email)}</b>.</p>
+  <form method="post" action="/api/auth/verify">
+    <input type="hidden" name="token" value="${esc(token)}">
+    <button type="submit" autofocus>Sign in</button>
+  </form>
+  <p class="fine">Not your address, or didn't ask for this? Close this page - nothing happens until you press the button.</p>
+</main></body></html>`;
+  return new Response(html, { status: 200, headers: {
+    "content-type": "text/html; charset=utf-8",
+    "x-robots-tag": "noindex, nofollow",
+    // The token is in this page's URL; it must not travel in a Referer to any
+    // other site. "same-origin", not "no-referrer": under no-referrer a browser
+    // sends the form's POST with "Origin: null", which the same-origin check
+    // in api() rightly refuses - the button would never work.
+    "referrer-policy": "same-origin",
+  } });
+}
+
+/* POST /api/auth/verify - the button on that page. Spends the token and mints
+   the session. Below the same-origin check in api(). */
+async function authVerify(env, body) {
+  const token = String(body.token ?? "").slice(0, 200);
+  const row = token ? await env.DB.prepare("SELECT * FROM login_tokens WHERE token=?")
+    .bind(token).first() : null;
+  // 303: the browser follows with a GET, whatever it sent to get here.
+  const redirect = (to) => new Response(null, { status: 303, headers: { Location: to } });
 
   if (!row || row.used_at || row.expires_at < now())
     return redirect("/?auth=invalid");
@@ -677,7 +752,7 @@ async function authVerify(env, url) {
   const signed = await sign(sid, sessionKey(env));
 
   return new Response(null, {
-    status: 302,
+    status: 303,
     headers: {
       Location: "/?auth=ok",
       "Set-Cookie": cookie(SESSION_COOKIE, signed, { maxAge: SESSION_TTL / 1000 }),
