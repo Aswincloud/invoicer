@@ -928,6 +928,12 @@ section("shipment: no usable mobile → skipped, never guessed");
   const b = await (await ingestShipment(await signedShipment(SHIP()), env)).json();
   ok("skipped for want of a number", b.whatsapp === "skipped" && /mobile/.test(b.why || ""), JSON.stringify(b));
   ok("nothing sent", env._wa.length === 0);
+  // The shipment is a fact about the order with or without a message: it used
+  // to be dropped here, so the invoice never showed as shipped or got tracked.
+  const row = env.DB._db.invoices[0];
+  ok("…but the shipment is still recorded", !!row.shipped_at && !!row.tracking_id && !!row.courier, JSON.stringify([row.shipped_at, row.tracking_id, row.courier]));
+  const d = await (await ingestShipment(await signedShipment(SHIP({ kind: "delivered" })), env)).json();
+  ok("…and so is the delivery", d.whatsapp === "skipped" && !!row.delivered_at && env._wa.length === 0, JSON.stringify(d));
 }
 
 section("shipment-combined: several orders, one parcel, ONE WhatsApp");

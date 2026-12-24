@@ -478,6 +478,7 @@ export async function chatShipmentsHandler(request, env) {
 
   let body;
   try { body = JSON.parse(raw); } catch { return bad("invalid json"); }
+  if (!body || typeof body !== "object") return bad("invalid json");
   const ts = Number(body.ts);
   if (!Number.isFinite(ts) || Math.abs(now() - ts) > MAX_SKEW_MS) return bad("stale", 401);
 
@@ -595,6 +596,10 @@ export async function chatShipmentsHandler(request, env) {
 // ── cron: notice deliveries and say so ────────────────────────────
 
 const CRON_BATCH = 25;
+// How long after the cron saw a parcel delivered it keeps retrying a delivered
+// message that did not go out. Long enough to outlast an outage at Meta or the
+// relay; short enough that a number Meta will never accept is given up on.
+const DELIVERED_RETRY_MS = 6 * 60 * 60 * 1000;
 const IN_TRANSIT_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
 
 /* Every run: for each invoice shipped but not yet delivered, ask ShipTrack.
@@ -604,7 +609,8 @@ const IN_TRANSIT_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
  * guarded by wa_delivered_at.
  *
  * Never throws. A courier site being down must not take the cron with it; the
- * next run tries again. */
+ * next run tries again. One row failing (a D1 error, a malformed value) is
+ * counted and skipped, not allowed to end the run for the rows behind it. */
 // biz_name for {{3}}; the raw invoice row does not carry it. The column is
 // biz_name, not name - this once read `SELECT name`, which throws "no such
 // column", was swallowed, and sent every automatic message as "from us". Falls
@@ -642,7 +648,62 @@ export async function checkDeliveries(env) {
       ORDER BY track_checked_at ASC NULLS FIRST LIMIT ?`
   ).bind(owner.id, now() - IN_TRANSIT_WINDOW_MS, ...LINK_ONLY_IDS, CRON_BATCH).all();
 
+  // Delivered on an earlier run, but the message did not go out (Meta or the
+  // relay refused or timed out). Those rows have left the batch above - it
+  // takes delivered_at IS NULL only - so without this they were never tried
+  // again and the customer was never told. Only rows this cron checked within
+  // DELIVERED_RETRY_MS; track_checked_at is not touched here, so the window
+  // closes on its own.
+  if (waConfigured(env)) {
+    try {
+      const { results: unsent } = await env.DB.prepare(
+        `SELECT * FROM invoices
+          WHERE user_id = ? AND delivered_at IS NOT NULL AND wa_delivered_at IS NULL
+            AND track_status = 'delivered' AND track_checked_at > ?
+            AND client_phone IS NOT NULL AND client_phone <> ''
+            AND UPPER(TRIM(COALESCE(status, ''), ' ' || char(9) || char(10) || char(13))) <> 'VOID'
+          ORDER BY track_checked_at ASC LIMIT ?`
+      ).bind(owner.id, now() - DELIVERED_RETRY_MS, CRON_BATCH).all();
+      for (const inv of unsent || []) {
+        try { await sendDelivered(env, inv, summary); }
+        catch (e) { summary.errors++; console.error("delivered retry failed", inv.number, String(e?.message || e)); }
+      }
+    } catch (e) {
+      summary.errors++;
+      console.error("delivered retry query failed", String(e?.message || e));
+    }
+  }
+
   for (const inv of results || []) {
+    try { await checkOne(env, inv, summary); }
+    catch (e) {
+      summary.errors++;
+      console.error("delivery check failed", inv.number, String(e?.message || e));
+    }
+  }
+  console.log(JSON.stringify({ msg: "checkDeliveries", ...summary }));
+  return summary;
+}
+
+// The delivered template for a parcel the cron found delivered: sent once,
+// guarded by wa_delivered_at, which is only written when Meta accepted it.
+async function sendDelivered(env, inv, summary) {
+  // biz_name is needed for {{3}}; see bizNameFor.
+  const msg = buildDeliveredMessage(env, { to: inv.client_phone, inv: { ...inv, biz_name: await bizNameFor(env, inv) } });
+  const res = await sendTemplate(env, msg);
+  if (!res.ok) {
+    summary.errors++;
+    console.error("delivered message failed", inv.number, res.status, res.error);
+    return;
+  }
+  summary.notified++;
+  await env.DB.prepare(
+    "UPDATE invoices SET wa_delivered_message_id=?, wa_delivered_at=?, updated_at=? WHERE id=?"
+  ).bind(res.id, now(), now(), inv.id).run();
+}
+
+async function checkOne(env, inv, summary) {
+  {
     summary.checked++;
     const track = await trackShipment(env, inv.courier, inv.tracking_id);
     const t = now();
@@ -650,11 +711,16 @@ export async function checkDeliveries(env) {
       summary.errors++;
       // Not-found and invalid-input are facts about the number, worth keeping;
       // network and rate limits are not, and must not overwrite a good status.
+      // Either way the row is stamped as checked: the batch takes the
+      // longest-unchecked rows first, and a number that fails every time
+      // would otherwise sit at the head of every run, crowding out the rest.
       if (track.error === "not_found" || track.error === "invalid_input") {
         await env.DB.prepare("UPDATE invoices SET track_status=?, track_checked_at=? WHERE id=?")
           .bind(track.error, t, inv.id).run();
+      } else {
+        await env.DB.prepare("UPDATE invoices SET track_checked_at=? WHERE id=?").bind(t, inv.id).run();
       }
-      continue;
+      return;
     }
     if (!isDelivered(track)) {
       await env.DB.prepare("UPDATE invoices SET track_status=?, track_checked_at=? WHERE id=?")
@@ -674,7 +740,7 @@ export async function checkDeliveries(env) {
             .bind(res.id, now(), now(), inv.id).run();
         }
       }
-      continue;
+      return;
     }
 
     summary.delivered++;
@@ -683,24 +749,7 @@ export async function checkDeliveries(env) {
       "UPDATE invoices SET delivered_at=?, track_status='delivered', track_checked_at=?, updated_at=? WHERE id=?"
     ).bind(deliveredAt, t, t, inv.id).run();
 
-    if (inv.wa_delivered_at || !inv.client_phone || !waConfigured(env)) continue;
-    // biz_name is needed for {{3}}; the raw invoice row does not carry it. The
-    // column is biz_name, not name - this once read `SELECT name`, which throws
-    // "no such column", was swallowed by the catch, and sent every automatic
-    // delivered message as "from us". Falls back to the account default business
-    // for rows raised before business_id existed.
-    const msg = buildDeliveredMessage(env, { to: inv.client_phone, inv: { ...inv, biz_name: await bizNameFor(env, inv) } });
-    const res = await sendTemplate(env, msg);
-    if (!res.ok) {
-      summary.errors++;
-      console.error("delivered message failed", inv.number, res.status, res.error);
-      continue;
-    }
-    summary.notified++;
-    await env.DB.prepare(
-      "UPDATE invoices SET wa_delivered_message_id=?, wa_delivered_at=?, updated_at=? WHERE id=?"
-    ).bind(res.id, now(), now(), inv.id).run();
+    if (inv.wa_delivered_at || !inv.client_phone || !waConfigured(env)) return;
+    await sendDelivered(env, inv, summary);
   }
-  console.log(JSON.stringify({ msg: "checkDeliveries", ...summary }));
-  return summary;
 }

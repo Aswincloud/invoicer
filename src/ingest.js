@@ -353,9 +353,13 @@ export async function ingestShipment(request, env) {
   // or the customer reads "your order from us". The test that caught that stays.
   await attachBusiness(env, inv);
 
-  if (!waConfigured(env)) return json({ ok: true, whatsapp: "skipped", why: "whatsapp not configured" });
+  // Why no message can go out, if none can. Decided here but acted on only
+  // AFTER the shipment is recorded below: an order whose mobile was unusable
+  // (or a deployment without WhatsApp) used to return before the courier,
+  // tracking number and dates were stored, so the invoice never showed as
+  // shipped, the cron never tracked it and the chat bot had nothing to say.
   const to = toE164(inv.client_phone);
-  if (!to) return json({ ok: true, whatsapp: "skipped", why: "no valid mobile on the order" });
+  const noSend = !waConfigured(env) ? "whatsapp not configured" : !to ? "no valid mobile on the order" : "";
 
   if (kind === "shipped") {
     if (inv.wa_shipped_message_id) return json({ ok: true, whatsapp: "already_sent" });
@@ -370,6 +374,7 @@ export async function ingestShipment(request, env) {
     await env.DB.prepare(
       `UPDATE invoices SET courier=?, tracking_id=?, shipped_at=COALESCE(shipped_at, ?), updated_at=? WHERE id=?`
     ).bind(courier.id || courier.name, awb, now(), now(), inv.id).run();
+    if (noSend) return json({ ok: true, whatsapp: "skipped", why: noSend });
 
     const res = await sendTemplate(env, buildShippedMessage(env, { to, inv, courier: courier.id, courierName: courier.name, awb }));
     if (!res.ok) {
@@ -387,6 +392,7 @@ export async function ingestShipment(request, env) {
   await env.DB.prepare(
     "UPDATE invoices SET delivered_at=COALESCE(delivered_at, ?), track_status='delivered', updated_at=? WHERE id=?"
   ).bind(now(), now(), inv.id).run();
+  if (noSend) return json({ ok: true, whatsapp: "skipped", why: noSend });
   const res = await sendTemplate(env, buildDeliveredMessage(env, { to, inv }));
   if (!res.ok) {
     console.error("shop whatsapp delivered failed", receipt, res.status, res.error);
