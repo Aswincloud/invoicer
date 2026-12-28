@@ -151,29 +151,41 @@ export async function ingestOrder(request, env) {
   const itemStmt = env.DB.prepare(
     "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
   );
-  try {
-    await env.DB.batch([env.DB.prepare(
-      `INSERT INTO invoices (id,user_id,business_id,number,issue_date,due_date,currency,tax_mode,tax_rate,
-         discount_pct,shipping,shipping_mode,round_off,status,notes,client_name,client_email,
-         client_addr,client_gst,client_phone,total,source,source_ref,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-    ).bind(
-      id, user.id, biz ? biz.id : null,
-      inv.number, inv.issue_date, inv.due_date, inv.currency, inv.tax_mode,
-      inv.tax_rate, inv.discount_pct, inv.shipping, inv.shipping_mode, inv.round_off,
-      inv.status, inv.notes, inv.client_name, inv.client_email, inv.client_addr,
-      inv.client_gst, inv.client_phone, total, "shop", receipt, t, t,
-    ), ...items.map((it, i) => itemStmt.bind(uid(), id, i, it.description, it.qty, it.rate))]);
-  } catch (e) {
-    // The UNIQUE index fired: a concurrent delivery won the race. That is the
-    // index doing its job, not an error — return the invoice that won.
-    if (/UNIQUE|constraint/i.test(String(e?.message || e))) {
-      const won = await env.DB.prepare(
-        "SELECT id, number FROM invoices WHERE source_ref=?"
-      ).bind(receipt).first();
-      if (won) return json({ ok: true, duplicate: true, id: won.id, number: won.number });
+  //
+  // The number is derived from the order reference, so it is normally free.
+  // When it is not - an invoice raised by hand under the same number, or two
+  // references differing only in letter case - the (user, number) index
+  // refuses the insert. That used to be rethrown: a 500 on every retry, and a
+  // paid order that never got its invoice. A suffix is tried instead.
+  const baseNumber = inv.number;
+  for (let attempt = 0; ; attempt++) {
+    inv.number = attempt ? `${baseNumber}-${attempt + 1}` : baseNumber;
+    try {
+      await env.DB.batch([env.DB.prepare(
+        `INSERT INTO invoices (id,user_id,business_id,number,issue_date,due_date,currency,tax_mode,tax_rate,
+           discount_pct,shipping,shipping_mode,round_off,status,notes,client_name,client_email,
+           client_addr,client_gst,client_phone,total,source,source_ref,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).bind(
+        id, user.id, biz ? biz.id : null,
+        inv.number, inv.issue_date, inv.due_date, inv.currency, inv.tax_mode,
+        inv.tax_rate, inv.discount_pct, inv.shipping, inv.shipping_mode, inv.round_off,
+        inv.status, inv.notes, inv.client_name, inv.client_email, inv.client_addr,
+        inv.client_gst, inv.client_phone, total, "shop", receipt, t, t,
+      ), ...items.map((it, i) => itemStmt.bind(uid(), id, i, it.description, it.qty, it.rate))]);
+    } catch (e) {
+      // The UNIQUE index fired: a concurrent delivery won the race. That is the
+      // index doing its job, not an error — return the invoice that won.
+      if (/UNIQUE|constraint/i.test(String(e?.message || e))) {
+        const won = await env.DB.prepare(
+          "SELECT id, number FROM invoices WHERE source_ref=?"
+        ).bind(receipt).first();
+        if (won) return json({ ok: true, duplicate: true, id: won.id, number: won.number });
+        if (attempt < 3) { console.warn("ingest: invoice number taken, trying a suffix", inv.number); continue; }
+      }
+      throw e;
     }
-    throw e;
+    break;
   }
 
   // ── send it ──

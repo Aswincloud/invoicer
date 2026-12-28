@@ -92,6 +92,8 @@ function makeDB({ invoices = [] } = {}) {
       db.invoices.push(row); return { meta: { changes: 1 } };
     }
     if (s.startsWith("SELECT description,qty,rate,pos FROM line_items")) return { results: db.line_items.filter((l) => l.invoice_id === a[0]).sort((x, y) => x.pos - y.pos) };
+    // failItemOnce: D1 fails between the invoice and its row.
+    if (s.startsWith("INSERT INTO line_items") && db.failItemOnce) { db.failItemOnce = false; throw new Error("D1_ERROR: storage operation exceeded timeout"); }
     if (s.startsWith("INSERT INTO line_items")) { db.line_items.push({ id: a[0], invoice_id: a[1], pos: a[2], description: a[3], qty: a[4], rate: a[5] }); return { meta: { changes: 1 } }; }
     if (s.startsWith("SELECT number, share_token FROM invoices WHERE source_ref=? AND source=?")) {
       const i = db.invoices.find((x) => x.source_ref === a[0] && x.source === a[1]); return { first: i ? { number: i.number, share_token: i.share_token } : null };
@@ -116,7 +118,13 @@ function makeDB({ invoices = [] } = {}) {
     if (s.startsWith("UPDATE invoices SET wa_message_id=?")) { const i = db.invoices.find((x) => x.id === a[3]); if (i) { i.wa_message_id = a[0]; i.wa_sent_at = a[1]; } return { meta: { changes: i ? 1 : 0 } }; }
     throw new Error("unhandled SQL in fake D1: " + s.slice(0, 100));
   };
-  return { _db: db, prepare(sql) { const make = (args) => ({ bind: (...a) => make(a), async all() { return { results: run(sql, args).results || [] }; }, async first() { return run(sql, args).first ?? null; }, async run() { return run(sql, args); } }); return make([]); } };
+  return { _db: db, prepare(sql) { const make = (args) => ({ bind: (...a) => make(a), async all() { return { results: run(sql, args).results || [] }; }, async first() { return run(sql, args).first ?? null; }, async run() { return run(sql, args); } }); return make([]); },
+    // All or nothing, as on D1.
+    async batch(list) {
+      const keep = { invoices: [...db.invoices], line_items: [...db.line_items] };
+      try { const out = []; for (const s of list) out.push(await s.run()); return out; }
+      catch (e) { db.invoices = keep.invoices; db.line_items = keep.line_items; throw e; }
+    } };
 }
 
 // Outbound stubs: Resend, Meta, Razorpay's read-back.
@@ -422,6 +430,24 @@ section("a delivery that fails while applying the payment is retried, not swallo
 
   const [, again] = await read(await webhook(env, PAID_EVENT(PLAIN_ORDER, PAYMENT("order_S", "pay_S")), { eventId: "evt_retry" }));
   ok("a third delivery is a duplicate again, and silent", again.duplicate === true && env._sent.length === 2);
+}
+
+section("a pay-link invoice is stored with its line item or not at all");
+{
+  // D1 fails after the invoice insert and before its row. Stored half-way, the
+  // retry found the invoice, took it for already handled, and sent nothing.
+  const env = envWith();
+  env.DB._db.failItemOnce = true;
+  const quiet = console.error; console.error = () => {};
+  let threw = false;
+  try { await webhook(env, PAID_EVENT(ORDER("order_half"), PAYMENT("order_half", "pay_half")), { eventId: "evt_half" }); } catch { threw = true; }
+  console.error = quiet;
+  ok("the failure surfaces, and no half-made invoice is left behind", threw && env.DB._db.invoices.length === 0 && env.DB._db.line_items.length === 0 && env._sent.length === 0,
+     `${threw} ${env.DB._db.invoices.length}`);
+  const [status] = await read(await webhook(env, PAID_EVENT(ORDER("order_half"), PAYMENT("order_half", "pay_half")), { eventId: "evt_half" }));
+  const made = env.DB._db.invoices.find((i) => i.source_ref === "order_half");
+  ok("the retry raises it whole: invoice, line item, receipts", status === 200 && !!made && env.DB._db.line_items.some((l) => l.invoice_id === made.id) && env._sent.length === 2 && env._wa.length === 1,
+     `${status} ${env._sent.length} ${env._wa.length}`);
 }
 
 section("a bookkeeping failure after the payment is recorded does not cost the receipts");
