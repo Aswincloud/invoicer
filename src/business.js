@@ -164,7 +164,9 @@ export function businessPatch(b) {
     if (b[key] === undefined) continue;
     cols.push(col);
     const trimmed = ["qrUrl", "upiVpa", "payQr"].includes(key);
-    vals.push(trimmed ? clamp(key, String(b[key]).trim()) : clamp(key, b[key]));
+    // `?? ""`: a JSON null used to be stored as the four letters "null" - and,
+    // for the shop link, printed as a QR code saying so.
+    vals.push(trimmed ? clamp(key, String(b[key] ?? "").trim()) : clamp(key, b[key]));
   }
   const d = b.defaults;
   if (d) {

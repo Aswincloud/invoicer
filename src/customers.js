@@ -53,14 +53,18 @@ export async function rememberCustomer(env, userId, inv, { isNew = true } = {}) 
 export async function searchCustomers(env, user, url) {
   const raw = String(url.searchParams.get("q") || "").trim().slice(0, 60);
   const digits = raw.replace(/\D/g, "");
-  const like = "%" + raw.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+  // instr(), not LIKE: D1 refuses a LIKE pattern longer than 50 bytes ("pattern
+  // too complex"), which a pasted email address or a dozen Tamil letters
+  // reaches - the search then failed outright. instr has no such limit and no
+  // wildcards to escape.
+  const needle = raw.toLowerCase();
   const { results } = await env.DB.prepare(
     `SELECT id, name, phone, email, addr, gst, invoices, last_used FROM customers
       WHERE user_id = ?
-        AND (? = '' OR lower(name) LIKE ? ESCAPE '\\' OR lower(email) LIKE ? ESCAPE '\\'
-             OR (? <> '' AND phone LIKE ?))
+        AND (? = '' OR instr(lower(name), ?) > 0 OR instr(lower(COALESCE(email,'')), ?) > 0
+             OR (? <> '' AND instr(COALESCE(phone,''), ?) > 0))
       ORDER BY last_used DESC LIMIT 12`
-  ).bind(user.id, raw, like, like, digits.length >= 3 ? digits : "", "%" + digits + "%").all();
+  ).bind(user.id, raw, needle, needle, digits.length >= 3 ? digits : "", digits).all();
   return json({ customers: results || [] });
 }
 
