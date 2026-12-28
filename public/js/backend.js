@@ -93,7 +93,14 @@ function wireBackend(){
     applyTheme(document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark");
 
   $("btnAuth").onclick = async () => {
-    if(ME){ await api("/auth/logout",{method:"POST"}).catch(()=>{}); ME=null; return refreshMe(); }
+    if(ME){
+      if(hasUnsavedEdits() && !confirm("This invoice has changes that are not saved yet.\n\nSign out anyway?")) return;
+      await api("/auth/logout",{method:"POST"}).catch(()=>{}); ME=null;
+      // The open invoice belonged to that account; whoever signs in next must
+      // not have Save aimed at its id.
+      detachEditor();
+      return refreshMe();
+    }
     openAuthModal();
   };
   $("authClose").onclick = closeAuthModal;
