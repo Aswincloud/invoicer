@@ -367,6 +367,19 @@ section("long invoices: every line of text lands on the page, above the footer")
   const one = drawn(build(INV(), ITEMS));
   ok("an ordinary invoice is still one page", new Set(one.map(([pg]) => pg)).size === 1 && asText(build(INV(), ITEMS)).includes("/Count 1"));
 
+  // An address typed without commas (a shop checkout's single address line)
+  // was one 115-character line, drawn through the right-hand Pay To block.
+  const words = Array.from({ length: 24 }, (_, i) => `Word${i + 1}`);
+  const wide = drawn(build(INV({ client_addr: words.join(" "), client_name: "N".repeat(200), client_email: "e".repeat(150) + "@example.com",
+    biz_name: "B".repeat(120), biz_addr: words.join(" "), biz_pay: "P".repeat(200), status: "UNPAID" }), ITEMS));
+  const addr = wide.filter(([, , t]) => /^Word\d+/.test(t));
+  ok("a long address with no commas wraps instead of running across the page",
+     addr.length >= 4 && addr.every(([, , t]) => t.length <= 70) &&
+     words.every((w) => addr.filter(([, , t]) => t.split(" ").includes(w)).length === 2), `${addr.length} lines, longest ${Math.max(...addr.map(([, , t]) => t.length))}`);
+  ok("an over-long name, email, business name or pay-to line is cut to its column",
+     ["N", "e", "B", "P"].every((c) => { const l = wide.find(([, , t]) => t.startsWith(c.repeat(5))); return l && l[2].endsWith("...") && l[2].length < 90; }));
+  ok("…and all of it stays on one page", new Set(wide.map(([pg]) => pg)).size === 1);
+
   const t0 = Date.now();
   build(INV({ notes: "x".repeat(60000) }), [{ description: "y".repeat(80000), qty: 1, rate: 1 }]);
   ok("an absurdly long description or unbroken note renders promptly", Date.now() - t0 < 1500, `${Date.now() - t0} ms`);
