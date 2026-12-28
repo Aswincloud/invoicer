@@ -672,6 +672,25 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
     return;
   }
 
+  // An order of ours that the invoice no longer points at. createPayOrder
+  // replaces rzp_order_id when the balance changes (an edit, a part-payment
+  // recorded by hand), but Razorpay orders cannot be cancelled: a Checkout
+  // already open on the old one still takes the money. That payment used to
+  // fall into "not ours" below - charged, logged at info, and the invoice left
+  // UNPAID with nobody told. The order's own notes (written by createPayOrder,
+  // delivered under Razorpay's signature) say which invoice it was for.
+  if (!inv) {
+    const n = rzpOrder.notes || {};
+    if (n.source === "invoicer" && typeof n.invoice_id === "string" && n.invoice_id) {
+      inv = await env.DB.prepare(
+        `SELECT i.*, u.email AS owner_email, b.biz_name
+           FROM invoices i JOIN users u ON u.id = i.user_id
+           ${BIZ_JOIN}
+          WHERE i.id = ?`
+      ).bind(n.invoice_id.slice(0, 64)).first();
+    }
+  }
+
   if (!inv) {
     // Expected, not an error: this account's webhook also receives order.paid
     // for the SHOP's orders, which are none of Invoicer's business. Logged at
@@ -710,11 +729,16 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
   // Guarded on the row's state NOW, not the copy read above: order.paid and
   // qr_code.credited for one invoice can arrive together, and only the event
   // that actually flips the row sends the receipts.
+  //
+  // rzp_amount becomes what Razorpay says was captured. Normally that is the
+  // figure already there; for a superseded order (above) it is not, and the
+  // receipts and the PDF read this column.
+  const got = Number(payment.amount) || Number(rzpOrder.amount_paid) || 0;
   const upd = await env.DB.prepare(
     `UPDATE invoices SET status='PAID', paid_at=?, rzp_payment_id=COALESCE(rzp_payment_id,?),
-            paid_via=COALESCE(paid_via,'checkout'), updated_at=?
+            rzp_amount=COALESCE(?, rzp_amount), paid_via=COALESCE(paid_via,'checkout'), updated_at=?
       WHERE id=? AND status NOT IN ('PAID','VOID')`
-  ).bind(paidAt, payment.id || null, now(), inv.id).run();
+  ).bind(paidAt, payment.id || null, got || null, now(), inv.id).run();
   if (upd.meta && upd.meta.changes === 0) {
     console.log("order.paid lost the race to another event", inv.id);
     return;
@@ -729,11 +753,54 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
     if (ctx?.waitUntil) ctx.waitUntil(closing);
   }
 
+  await alertIfAmountDiffers(env, ctx, inv, payment, got, "card/Checkout");
+
   // Emails are best-effort and must not hold up the response. The invoice is
   // already PAID in the database at this point — that is the record; a bounced
   // email is a nuisance, a webhook timeout is a retry storm.
-  const send = notifyPaid(env, inv, payment);
+  const send = notifyPaid(env, { ...inv, rzp_amount: got || inv.rzp_amount }, payment);
   if (ctx?.waitUntil) ctx.waitUntil(send); else await send;
+}
+
+/* The payment was for a different figure than the invoice asks for today.
+
+   An order (or a UPI QR) is created for the balance at that moment and stays
+   payable at Razorpay. If the invoice is edited, or a part-payment is recorded
+   by hand, while the customer still has that Checkout or QR open, the old
+   amount is what gets paid. The money is real, so the invoice is still marked
+   PAID with the amount actually received - but it used to happen without a
+   word, leaving an invoice "paid in full" that was short or over. The owner is
+   told the difference so it can be collected or refunded.
+
+   Runs after the payment is recorded, so it must never throw (see
+   noteEventInvoice): a failure here is logged and the receipts still go. */
+async function alertIfAmountDiffers(env, ctx, inv, payment, gotPaise, how) {
+  try {
+    if (!gotPaise) return;
+    const { results } = await env.DB.prepare(
+      "SELECT description,qty,rate,pos FROM line_items WHERE invoice_id=? ORDER BY pos"
+    ).bind(inv.id).all();
+    // No rows, nothing to compare against (a pay-link invoice mid-creation).
+    if (!results || !results.length) return;
+    const owedPaise = paise(balanceOf(inv, computeTotals(inv, results).total).balance);
+    if (owedPaise === gotPaise) return;
+    const rs = (p) => `₹${(p / 100).toFixed(2)}`;
+    const diff = Math.abs(owedPaise - gotPaise);
+    console.error(`${how} payment differs from the balance`, inv.number, gotPaise, owedPaise);
+    if (!inv.owner_email) return;
+    const job = sendEmail(env, {
+      to: inv.owner_email, fromName: "Invoicer",
+      subject: gotPaise < owedPaise ? `Short payment on ${inv.number} — ${rs(diff)} still owed`
+                                    : `Overpayment on ${inv.number} — ${rs(diff)} extra`,
+      text: `Invoice ${inv.number} was paid by ${how}, but for ${rs(gotPaise)} (${payment?.id || "?"}) while its balance was ${rs(owedPaise)}. ` +
+        `This happens when an invoice changes while the customer already has the payment screen open. ` +
+        `It has been marked PAID with the amount actually received. ` +
+        (gotPaise < owedPaise ? `Collect the remaining ${rs(diff)} separately.` : `Refund the extra ${rs(diff)} from the Razorpay dashboard if it is not owed.`),
+    }).catch(() => null);
+    if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
+  } catch (e) {
+    console.error("could not compare the payment with the balance", inv.id, String(e?.message || e));
+  }
 }
 
 // Money arrived for an invoice that cannot take it — already paid another way,
@@ -801,6 +868,7 @@ async function handleQrCredited(env, ctx, evt, eventId) {
       WHERE id=? AND status NOT IN ('PAID','VOID')`
   ).bind(paidAt, payment.id || null, got || null, now(), inv.id).run();
   if (!upd.meta?.changes) return;            // another event got there first
+  await alertIfAmountDiffers(env, ctx, inv, payment, got, "UPI");
   const send = notifyPaid(env, { ...inv, status: "PAID", rzp_amount: got || inv.rzp_amount }, payment);
   if (ctx?.waitUntil) ctx.waitUntil(send); else await send;
 }
@@ -813,6 +881,16 @@ async function handleQrCredited(env, ctx, evt, eventId) {
 const QR_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;
 const QR_MIN_LEFT_MS = 15 * 60 * 1000;
 const QR_ASSUMED_MS = 2 * 60 * 60 * 1000;
+
+// Close the QR being replaced, and wait for it. It was fired and forgotten:
+// nothing kept the request alive once the response had gone, and a refusal
+// was never seen, so the old QR could stay payable for the old amount.
+// Never throws; a QR that could not be closed is logged.
+async function closeOldQr(env, qrId) {
+  if (!qrId) return;
+  const r = await closeUpiQr(env, qrId).catch(() => null);
+  if (!r?.ok) console.warn("could not close the replaced UPI QR", qrId, r?.status || "no answer");
+}
 
 export async function upiTarget(env, inv, totalPaise) {
   const useQr = String(env.UPI_QR_ENABLED ?? "true").toLowerCase() !== "false" && paymentsConfigured(env);
@@ -836,10 +914,14 @@ export async function upiTarget(env, inv, totalPaise) {
       : now() + QR_ASSUMED_MS;
     if (made.ok && /^upi:\/\/pay\?/i.test(uri)) {
       // An older QR for a different amount is closed so only one can be paid.
-      if (inv.rzp_qr_id) closeUpiQr(env, inv.rzp_qr_id).catch(() => null);
+      await closeOldQr(env, inv.rzp_qr_id);
+      // The image belongs to the QR as much as the upi string does. Leaving
+      // the old one let the invoice page (shareQr) keep showing a QR that was
+      // closed a line ago, under this one's amount and expiry.
+      const image = String(made.qr.image_url || "");
       await env.DB.prepare(
-        `UPDATE invoices SET rzp_qr_id=?, rzp_qr_upi=?, rzp_qr_amount=?, rzp_qr_close_by=?, updated_at=? WHERE id=?`
-      ).bind(made.qr.id, uri, totalPaise, closeByReal, now(), inv.id).run();
+        `UPDATE invoices SET rzp_qr_id=?, rzp_qr_image=?, rzp_qr_upi=?, rzp_qr_amount=?, rzp_qr_close_by=?, updated_at=? WHERE id=?`
+      ).bind(made.qr.id, /^https:\/\//i.test(image) ? image : null, uri, totalPaise, closeByReal, now(), inv.id).run();
       return { mode: "razorpay", uri };
     }
     if (made.ok) {
@@ -907,7 +989,7 @@ export async function shareQr(env, token) {
     return bad("UPI QR is not available right now. Use the Pay button instead.", 502);
   }
   const closeByReal = Number(made.qr.close_by) > 0 ? Math.min(closeBy, Number(made.qr.close_by) * 1000) : closeBy;
-  if (inv.rzp_qr_id) closeUpiQr(env, inv.rzp_qr_id).catch(() => null);
+  await closeOldQr(env, inv.rzp_qr_id);
   await env.DB.prepare(
     `UPDATE invoices SET rzp_qr_id=?, rzp_qr_image=?, rzp_qr_upi=?, rzp_qr_amount=?, rzp_qr_close_by=?, updated_at=? WHERE id=?`
   ).bind(made.qr.id, image, String(made.qr.image_content || "") || null, totalPaise, closeByReal, now(), inv.id).run();

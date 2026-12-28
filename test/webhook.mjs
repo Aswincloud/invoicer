@@ -91,6 +91,7 @@ function makeDB({ invoices = [] } = {}) {
       if (db.invoices.some((i) => i.user_id === row.user_id && i.number === row.number)) throw new Error("UNIQUE constraint failed: invoices.user_id, invoices.number");
       db.invoices.push(row); return { meta: { changes: 1 } };
     }
+    if (s.startsWith("SELECT description,qty,rate,pos FROM line_items")) return { results: db.line_items.filter((l) => l.invoice_id === a[0]).sort((x, y) => x.pos - y.pos) };
     if (s.startsWith("INSERT INTO line_items")) { db.line_items.push({ id: a[0], invoice_id: a[1], pos: a[2], description: a[3], qty: a[4], rate: a[5] }); return { meta: { changes: 1 } }; }
     if (s.startsWith("SELECT number, share_token FROM invoices WHERE source_ref=? AND source=?")) {
       const i = db.invoices.find((x) => x.source_ref === a[0] && x.source === a[1]); return { first: i ? { number: i.number, share_token: i.share_token } : null };
@@ -105,8 +106,8 @@ function makeDB({ invoices = [] } = {}) {
       // failPaidOnce: D1 has a bad moment exactly as the payment is being applied.
       if (db.failPaidOnce) { db.failPaidOnce = false; throw new Error("D1_ERROR: storage operation exceeded timeout"); }
       // The statement's own guard, so a test can race two events on one row.
-      const i = db.invoices.find((x) => x.id === a[3] && !["PAID", "VOID"].includes(x.status));
-      if (i) { i.status = "PAID"; i.paid_at = a[0]; i.rzp_payment_id = i.rzp_payment_id || a[1]; }
+      const i = db.invoices.find((x) => x.id === a[4] && !["PAID", "VOID"].includes(x.status));
+      if (i) { i.status = "PAID"; i.paid_at = a[0]; i.rzp_payment_id = i.rzp_payment_id || a[1]; if (a[2]) i.rzp_amount = a[2]; }
       return { meta: { changes: i ? 1 : 0 } };
     }
     if (s.startsWith("DELETE FROM webhook_events WHERE event_id=?")) { const n = db.webhook_events.length; db.webhook_events = db.webhook_events.filter((e) => e.event_id !== a[0]); return { meta: { changes: n - db.webhook_events.length } }; }

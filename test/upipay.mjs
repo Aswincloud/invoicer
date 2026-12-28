@@ -63,11 +63,11 @@ function makeDB(inv) {
     if (s.startsWith("UPDATE webhook_events SET invoice_id=?")) return { meta: { changes: 1 } };
     if (s.startsWith("UPDATE invoices SET status='PAID'")) {
       const qrPath = s.includes("paid_via='upi_qr'");
-      const i = db.invoices.find((x) => x.id === a[qrPath ? 4 : 3]);
+      const i = db.invoices.find((x) => x.id === a[4]);
       if (!i || (s.includes("status <> 'PAID'") && i.status === "PAID")) return { meta: { changes: 0 } };
       i.status = "PAID"; i.paid_at = a[0]; i.rzp_payment_id = i.rzp_payment_id || a[1];
       i.paid_via = qrPath ? "upi_qr" : (i.paid_via || "checkout");
-      if (qrPath && a[2]) i.rzp_amount = a[2];
+      if (a[2]) i.rzp_amount = a[2];
       return { meta: { changes: 1 } };
     }
     if (s.startsWith("UPDATE invoices SET share_token=COALESCE(share_token, ?)")) return { meta: { changes: 1 } };
@@ -156,6 +156,9 @@ section("/u/: Razorpay QR for the exact amount, minted once");
   await page(env);
   ok("a changed total mints a new QR", env._c.create.length === 2 && env._c.create[1].payment_amount === 150000, String(env._c.create.length));
   ok("and closes the old one", env._c.close.includes("qr_1"), JSON.stringify(env._c.close));
+  // The invoice page (shareQr) shows rzp_qr_image. It must be the new QR's: the
+  // old image is of a QR that has just been closed.
+  ok("the stored image is the new QR's, never the closed one's", env.DB._db.invoices[0].rzp_qr_id === "qr_2" && env.DB._db.invoices[0].rzp_qr_image === "https://rzp.io/i/qr2", String(env.DB._db.invoices[0].rzp_qr_image));
   // Nearly expired: replaced.
   env.DB._db.invoices[0].rzp_qr_close_by = Date.now() + 60 * 1000;
   await page(env);
