@@ -1,7 +1,7 @@
 {
   "name": "invoicer",
   "version": "0.1.0",
-  "description": "Simple invoice generator \u2014 create, preview, download and email invoices. Cloudflare Worker + D1.",
+  "description": "Simple invoice generator — create, preview, download and email invoices. Cloudflare Worker + D1.",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,7 +17,7 @@
     "wrangler": "^4.176.0"
   },
   "dependencies": {
-    "@aswincloud/auth": "^0.7.0",
+    "@aswincloud/auth": "^0.7.1",
     "qrcode-generator": "^2.0.4"
   }
 }
