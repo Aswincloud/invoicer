@@ -111,6 +111,12 @@ export async function oauthCallback(env, provider, request) {
     ? await verifyToken(env.SESSION_SECRET, nonceTok, NONCE_PURPOSE) : null;
   if (!expectedNonce || expectedNonce !== claims.nonce) return fail("oauth_state");
 
+  // Accounts are matched by email below, so the email must be one the provider
+  // has verified. The broker normally refuses an unverified one itself
+  // (relay_error above); when it is configured to pass one through it marks
+  // the relay, and the library leaves the decision to the site. Decided here.
+  if (claims.emailVerified === false) return fail("oauth_unverified");
+
   // Access policy (invoicer = "public": any provider-verified email).
   if (!signInAllowed(env, claims.email)) return fail("oauth_denied");
 

@@ -221,7 +221,11 @@ export async function invoiceFromPaidOrder(env, rzpOrder, payment) {
     const number = await freeInvoiceNumber(env, user.id, prefix);
     if (!number) { console.error("paylink: no free invoice number this year", prefix); return null; }
     try {
-      await env.DB.prepare(
+      // The invoice and its one row in ONE batch, which D1 runs as a single
+      // transaction. As two steps, a failure between them left a PAID invoice
+      // with no line item - and the retry, finding the row by source_ref, took
+      // it for somebody else's work and sent the customer no receipt.
+      await env.DB.batch([env.DB.prepare(
         `INSERT INTO invoices (id,user_id,business_id,number,issue_date,due_date,currency,tax_mode,tax_rate,
            discount_pct,shipping,shipping_mode,round_off,show_pay_qr,status,notes,client_name,client_email,
            client_phone,client_addr,client_gst,total,paid_at,rzp_order_id,rzp_amount,rzp_payment_id,
@@ -233,10 +237,9 @@ export async function invoiceFromPaidOrder(env, rzpOrder, payment) {
         String(notes.name || "").slice(0, 80), String(notes.email || "").slice(0, 120),
         toE164(notes.phone) || "", String(notes.address || "").slice(0, 250), "", total, paidAt, rzpOrder.id, paise, payment?.id || null,
         randToken(16), PAYLINK_SOURCE, rzpOrder.id, t, t,
-      ).run();
-      await env.DB.prepare(
+      ), env.DB.prepare(
         "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
-      ).bind(uid(), id, 0, what, 1, total).run();
+      ).bind(uid(), id, 0, what, 1, total)]);
     } catch (e) {
       if (!/UNIQUE|constraint/i.test(String(e?.message || e))) throw e;
       const won = await env.DB.prepare(

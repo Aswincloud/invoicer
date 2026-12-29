@@ -156,6 +156,25 @@ let CURRENT_ID = null;
    client received two documents with two different totals. */
 let SAVED_FORM = null;
 
+/* Does the form hold edits to a saved invoice that Save has not stored yet?
+   Only for an invoice that can still be saved: a PAID one is locked, so there
+   is nothing to lose. A new, never-saved invoice does not count either - the
+   generator is used signed out and for one-off PDFs, and asking every time
+   would train people to click through. collect() lives in init.js and is only
+   called here once everything has loaded. */
+function hasUnsavedEdits(){
+  if(!CURRENT_ID || LOCKED_PAID || SAVED_FORM === null) return false;
+  try{ return JSON.stringify(collect()) !== SAVED_FORM; }catch(_){ return false; }
+}
+
+/* The editor no longer points at a stored invoice (it was deleted, or the
+   account signed out). The form keeps what is typed, as a new invoice: the
+   next Save creates one instead of updating an id that is gone, which failed
+   with a bare "not found". */
+function detachEditor(){
+  CURRENT_ID = null; SAVED_FORM = null; LOCKED_PAID = null; PAY_REF = null;
+}
+
 /* The UPI ref as stored, when the invoice open in the editor is PAID and so
    locked against edits — { ref } or null. Save then records a changed UPI ref
    through its own endpoint instead of attempting an edit the server refuses. */

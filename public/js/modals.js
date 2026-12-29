@@ -227,7 +227,7 @@ function renderInvoiceList(list, { append = false, more = false, q = "" } = {}){
            <button class="btn ghost del">Delete</button>
          </div>
        </div>`;
-    row.querySelector(".open").onclick  = () => openInvoiceInEditor(inv.id);
+    row.querySelector(".open").onclick  = () => { if(okToReplaceForm()) openInvoiceInEditor(inv.id); };
     row.querySelector(".link").onclick  = (e) => copyPayLink(inv, e.currentTarget);
     row.querySelector(".email").onclick = () => emailSavedInvoice(inv);
     row.querySelector(".del").onclick   = () => deleteSavedInvoice(inv, row);
@@ -263,6 +263,13 @@ async function copyPayLink(inv, btn){
     btn.disabled = false;
     setTimeout(() => { btn.textContent = was; }, 2000);
   }
+}
+
+// Opening an invoice replaces the form. With edits to another saved invoice
+// still unsaved they used to vanish without a word.
+function okToReplaceForm(){
+  return !hasUnsavedEdits() ||
+    confirm("The invoice in the editor has changes that are not saved yet.\n\nOK — discard them and continue\nCancel — go back so you can save first");
 }
 
 // Load a saved invoice back into the editor form + preview.
@@ -345,6 +352,7 @@ async function openInvoiceInEditor(id){
 async function emailSavedInvoice(inv){
   const to = prompt("Send invoice "+(inv.number||"")+" to (client email):", inv.client_email||"");
   if(!to) return;
+  if(!okToReplaceForm()) return;
   try{
     // Load this invoice into the editor so the preview (and thus the attached
     // PDF) matches exactly what we're emailing, then render + attach.
@@ -361,6 +369,9 @@ async function deleteSavedInvoice(inv, row){
   if(!confirm("Delete invoice "+(inv.number||"")+"? This can't be undone.")) return;
   try{
     await api("/invoices/"+inv.id,{method:"DELETE"});
+    // If it was the one open in the editor, Save would now PUT to an id that
+    // no longer exists. The form stays as typed and becomes a new invoice.
+    if(CURRENT_ID === inv.id){ detachEditor(); render(); }
     row.remove();
     // The page on screen is empty, which is not the same as there being no
     // invoices: older ones, or ones outside the search, may remain.
@@ -378,3 +389,11 @@ function wireInvoices(){
   $("invModal").onclick = (e)=>{ if(e.target===$("invModal")) closeInvoices(); };
 }
 document.addEventListener("DOMContentLoaded", wireInvoices);
+
+// Closing or reloading the tab with unsaved edits to a saved invoice: let the
+// browser ask first. Registered only for that case (see hasUnsavedEdits), so a
+// signed-out visitor or a finished invoice never sees the prompt.
+window.addEventListener("beforeunload", (e) => {
+  if(!hasUnsavedEdits()) return;
+  e.preventDefault(); e.returnValue = "";
+});

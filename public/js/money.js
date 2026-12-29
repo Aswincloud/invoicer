@@ -95,8 +95,12 @@ function computeTotals(items){
   // row stay exact and auditable, and a visible "Round off" absorbs the paise
   // so the figures on the page still add up to the total.
   const gross = taxable + taxTotal;
-  const total = $("roundOff").checked ? Math.round(gross) : gross;
-  return {subtotal, disc, shipping, packaging, taxable, taxRows, gross, round: total - gross, total};
+  // Without round-off the total is still settled to paise, once, so the
+  // figure, the amount in words and the amount charged cannot disagree by a
+  // paisa. Mirrors the server.
+  const total = $("roundOff").checked ? Math.round(gross) : Math.round(gross * 100) / 100;
+  // `round` feeds the Round off row: the whole-unit rounding only.
+  return {subtotal, disc, shipping, packaging, taxable, taxRows, gross, round: $("roundOff").checked ? total - gross : 0, total};
 }
 
 // Mirrors balanceOf() in src/invoice-html.js: what has been collected by hand

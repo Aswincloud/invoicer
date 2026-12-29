@@ -212,5 +212,11 @@ check("writes its own column", businessPatch({ bizUdyam: "UDYAM-PY-03-0000002" }
 check("clearing is a value", businessPatch({ bizUdyam: "" }).cols.includes("biz_udyam"));
 check("clamped to 40 chars", businessPatch({ bizUdyam: "U".repeat(80) }).vals[0].length === 40);
 
+// A JSON null for a trimmed field was stored as the text "null".
+{
+  const p = businessPatch({ qrUrl: null, upiVpa: null, payQr: null });
+  check("null clears a link or UPI field, it is not the word 'null'", p.vals.length === 3 && p.vals.every((v) => v === ""), JSON.stringify(p.vals));
+}
+
 console.log(failed ? `\n${failed} FAILED` : "\nall pass");
 process.exit(failed ? 1 : 0);

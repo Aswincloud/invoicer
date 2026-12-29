@@ -13,7 +13,10 @@ function render(){
   { const w = $("upiRefWrap"); if(w) w.hidden = status.toUpperCase() !== "PAID"; }
   const payNow = payBlock();
   const words = amountInWords(t.total, cur);
-  const units = itemUnits(items);
+  // Counted over the rows that print (and are saved), not every row in the
+  // form: the blank starter row has Qty 1, so an empty invoice read "Items 1"
+  // above "Add line items to see them here".
+  const units = itemUnits(items.filter(i=>i.desc||i.amt));
   const pos = placeOfSupplyFromGst(v("clGst"));
   const initial = (v("bizName")||"I").trim().charAt(0).toUpperCase();
 

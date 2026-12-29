@@ -4,7 +4,7 @@
 // so getting the Indian grouping right matters: 1234567 is "Twelve Lakh Thirty
 // Four Thousand...", never "One Million...".
 
-import { numberToWords, amountInWords, fmtDate, placeOfSupply } from "../src/invoice-html.js";
+import { numberToWords, amountInWords, fmtDate, placeOfSupply, computeTotals, plain } from "../src/invoice-html.js";
 
 let failed = 0;
 const eq = (label, got, want) => {
@@ -65,6 +65,26 @@ eq("leading-zero state code", placeOfSupply({ client_gst: "07AAACX1234A1Z5" }), 
 eq("no GSTIN invents nothing", placeOfSupply({ client_gst: "" }), "");
 eq("junk invents nothing", placeOfSupply({ client_gst: "not-a-gstin" }), "");
 eq("unknown code invents nothing", placeOfSupply({ client_gst: "99AAAAA0000A1Z5" }), "");
+
+// The figure, the words and the amount charged are all read off one total.
+// Left as a raw float (round-off unticked), each rounded it differently: 1.90
+// at 5% is 1.995, which printed "1.99" beside "Rupees Two Only".
+{
+  const total = (rate, pct, over = {}) =>
+    computeTotals({ tax_mode: "gst", tax_rate: pct, discount_pct: 0, round_off: 0, ...over }, [{ qty: 1, rate }]).total;
+  eq("a total is settled to paise", total(1.90, 5), 2);
+  eq("…so the figure and the words agree", [plain("₹", total(1.90, 5)), amountInWords(total(1.90, 5), "₹")].join(" / "), "2.00 / Rupees Two Only");
+  eq("an ordinary total is untouched", total(100, 18), 118);
+  let off = 0;
+  for (let p = 100; p <= 200000; p += 5) for (const pct of [5, 12, 18, 28]) {
+    const t = total(p / 100, pct);
+    const figure = Math.round(Number(plain("₹", t).replace(/,/g, "")) * 100);   // as printed
+    const charged = Math.round(t * 100);                                         // paise(), as in pay.js
+    if (figure !== charged || Math.abs(t * 100 - charged) > 1e-6) off++;
+  }
+  eq("no price from 1.00 to 2,000.00 at 5/12/18/28% prints a figure that differs from the amount charged", off, 0);
+  eq("round-off still lands on a whole rupee", total(1.90, 5, { round_off: 1 }), 2);
+}
 
 console.log(failed ? `\n${failed} FAILED` : "\nall pass");
 process.exit(failed ? 1 : 0);

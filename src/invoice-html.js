@@ -62,9 +62,15 @@ export function computeTotals(inv, items) {
   // Round the grand total to a whole unit when the invoice was saved with it on,
   // shown as its own line. Subtotal, discount, shipping and each tax row stay
   // exact — mirrors computeTotals() in public/js/money.js.
+  //
+  // Without round-off the total is still settled to paise, once, here. It
+  // used to be left as the raw float, and each reader rounded it its own way:
+  // a total of 1.995 printed "1.99" in figures and "Rupees Two" in words.
   const gross = taxable + taxTotal;
-  const total = inv.round_off ? Math.round(gross) : gross;
-  return { subtotal, disc, shipping, packaging, taxable, taxRows, gross, round: total - gross, total };
+  const total = inv.round_off ? Math.round(gross) : Math.round(gross * 100) / 100;
+  // `round` is the Round off row, which belongs to the whole-unit rounding
+  // only; settling to paise is not shown as an adjustment.
+  return { subtotal, disc, shipping, packaging, taxable, taxRows, gross, round: inv.round_off ? total - gross : 0, total };
 }
 
 /* Part-payment recorded by hand (migration 0024).

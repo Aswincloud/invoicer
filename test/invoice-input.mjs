@@ -154,6 +154,15 @@ const rows = (id) => db.prepare("SELECT description,qty,rate FROM line_items WHE
   check("search: results page too", r.invoices.length === 20 && r.more === true);
   r = await get("?q=" + encodeURIComponent("no such thing"));
   check("search: nothing found is an empty list, not an error", r.invoices.length === 0 && r.more === false);
+  // D1 refuses a LIKE pattern over 50 bytes; the search no longer builds one.
+  const longMail = "a.very.long.mailbox.name.for.accounts.payable@subsidiary.example.com";
+  db.prepare("UPDATE invoices SET client_email=?, client_name=? WHERE id='id011'").run(longMail, "வெண்ணிலா ராஜன் என்டர்பிரைசஸ் பிரைவேட் லிமிடெட்");
+  r = await get("?q=" + encodeURIComponent(longMail.slice(0, 60)));
+  check("search: a 60-character query still finds its invoice", r.invoices.length === 1 && r.invoices[0].id === "id011", `${r.invoices.length}`);
+  r = await get("?q=" + encodeURIComponent("வெண்ணிலா ராஜன் என்டர்பிரைசஸ்"));
+  check("search: so does a long name in Tamil", r.invoices.length === 1 && r.invoices[0].id === "id011", `${r.invoices.length}`);
+  const sql = readFileSync(new URL("../src/index.js", import.meta.url), "utf8") + readFileSync(new URL("../src/customers.js", import.meta.url), "utf8");
+  check("search: no user-typed LIKE pattern is left in the list or customer queries", !/LIKE \?/.test(sql));
   r = await get("?limit=abc&before=xyz");
   check("list: nonsense parameters fall back to the defaults", r.invoices.length === 200);
 }

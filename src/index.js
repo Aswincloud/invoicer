@@ -909,7 +909,10 @@ async function deleteBusiness(env, user, id) {
 async function listInvoices(env, user, url) {
   const qp = url ? url.searchParams : new URLSearchParams();
   const raw = String(qp.get("q") || "").trim().slice(0, 60);
-  const like = "%" + raw.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+  // Matched with instr(), not LIKE: D1 refuses a LIKE pattern over 50 bytes,
+  // so a pasted email address or a longer name in Tamil made the search fail
+  // outright. instr has no such limit and no wildcards to escape.
+  const needle = raw.toLowerCase();
   const digits = raw.replace(/\D/g, "");
   const asked = Math.floor(Number(qp.get("limit")));
   const limit = Number.isFinite(asked) && asked >= 1 ? Math.min(asked, 200) : 200;
@@ -920,12 +923,12 @@ async function listInvoices(env, user, url) {
   const { results } = await env.DB.prepare(
     `SELECT id,number,client_name,issue_date,due_date,status,currency,total,created_at FROM invoices
       WHERE user_id = ?
-        AND (? = '' OR lower(number) LIKE ? ESCAPE '\\' OR lower(client_name) LIKE ? ESCAPE '\\'
-             OR lower(client_email) LIKE ? ESCAPE '\\' OR lower(COALESCE(source_ref,'')) LIKE ? ESCAPE '\\'
-             OR (? <> '' AND client_phone LIKE ?))
+        AND (? = '' OR instr(lower(COALESCE(number,'')), ?) > 0 OR instr(lower(COALESCE(client_name,'')), ?) > 0
+             OR instr(lower(COALESCE(client_email,'')), ?) > 0 OR instr(lower(COALESCE(source_ref,'')), ?) > 0
+             OR (? <> '' AND instr(COALESCE(client_phone,''), ?) > 0))
         AND (? = 0 OR created_at < ? OR (created_at = ? AND id < ?))
       ORDER BY created_at DESC, id DESC LIMIT ?`
-  ).bind(user.id, raw, like, like, like, like, digits.length >= 3 ? digits : "", "%" + digits + "%",
+  ).bind(user.id, raw, needle, needle, needle, needle, digits.length >= 3 ? digits : "", digits,
          paged ? 1 : 0, paged ? before : 0, paged ? before : 0, beforeId, limit + 1).all();
   const rows = results || [];
   return json({ invoices: rows.slice(0, limit), more: rows.length > limit });
@@ -999,15 +1002,37 @@ function lineItems(raw) {
 // Line items are replaced wholesale rather than diffed: they have no stable
 // identity in the form (a row is a position, not a thing), so "which row is
 // this?" has no answer to diff against.
-async function writeLineItems(env, invoiceId, items) {
-  await env.DB.prepare("DELETE FROM line_items WHERE invoice_id=?").bind(invoiceId).run();
+//
+// Returned as statements rather than run here, so the caller can put them in
+// ONE batch with whatever else must land together. A D1 batch is a
+// transaction: the old rows are never deleted without the new ones arriving
+// (a failure between the two used to leave an invoice whose stored total had
+// no rows behind it).
+//
+// `editOf` (the user id) is passed on an edit: each statement then applies only
+// while the invoice is still this user's and still open - see STILL_OPEN.
+const STILL_OPEN = "upper(COALESCE(status,'')) <> 'PAID' AND COALESCE(rzp_payment_id,'') = ''";
+function lineItemStatements(env, invoiceId, items, editOf = null) {
+  if (!editOf) {
+    const stmt = env.DB.prepare(
+      "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
+    );
+    return items.map((it, i) => stmt.bind(uid(), invoiceId, i, it.description, it.qty, it.rate));
+  }
+  const open = `EXISTS (SELECT 1 FROM invoices WHERE id=? AND user_id=? AND ${STILL_OPEN})`;
   const stmt = env.DB.prepare(
-    "INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) VALUES (?,?,?,?,?,?)"
+    `INSERT INTO line_items (id,invoice_id,pos,description,qty,rate) SELECT ?,?,?,?,?,? WHERE ${open}`
   );
-  const batch = items.map((it, i) =>
-    stmt.bind(uid(), invoiceId, i, it.description, it.qty, it.rate));
-  if (batch.length) await env.DB.batch(batch);
+  return [
+    env.DB.prepare(`DELETE FROM line_items WHERE invoice_id=? AND ${open}`).bind(invoiceId, invoiceId, editOf),
+    ...items.map((it, i) => stmt.bind(uid(), invoiceId, i, it.description, it.qty, it.rate, invoiceId, editOf)),
+  ];
 }
+
+// The unique index on (user_id, number) refusing a write. numberTaken() checks
+// first, but two saves racing on one number both pass that check; the loser
+// used to surface as a bare 500.
+const isNumberClash = (e) => /UNIQUE constraint failed/i.test(String(e?.message || e));
 
 /* Is this number already spoken for by another of this user's invoices?
 
@@ -1048,7 +1073,8 @@ async function createInvoice(env, user, b) {
   const biz = (b.businessId && await businessById(env, user.id, b.businessId))
            || await defaultBusiness(env, user.id);
 
-  await env.DB.prepare(
+  // The invoice and its rows in one batch: both are stored or neither is.
+  const insert = env.DB.prepare(
     `INSERT INTO invoices (id,user_id,business_id,number,issue_date,due_date,currency,tax_mode,tax_rate,
        discount_pct,shipping,shipping_mode,packaging,packaging_label,round_off,show_pay_qr,status,notes,client_name,client_email,client_phone,client_addr,client_gst,total,gift_code,gift_amount,amount_received,created_at,updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
@@ -1058,9 +1084,13 @@ async function createInvoice(env, user, b) {
          inv.packaging, inv.packaging_label, inv.round_off, inv.show_pay_qr,
          inv.status, inv.notes,
          inv.client_name, inv.client_email, inv.client_phone, inv.client_addr, inv.client_gst, total,
-         inv.gift_code, inv.gift_amount, inv.amount_received, t, t).run();
-
-  await writeLineItems(env, id, items);
+         inv.gift_code, inv.gift_amount, inv.amount_received, t, t);
+  try {
+    await env.DB.batch([insert, ...lineItemStatements(env, id, items)]);
+  } catch (e) {
+    if (isNumberClash(e)) return bad(`Invoice number ${inv.number} is already in use.`, 409);
+    throw e;
+  }
   await recordUpiRef(env, id, inv.status, upi.ref);
   await rememberCustomer(env, user.id, inv);
 
@@ -1128,20 +1158,39 @@ async function updateInvoice(env, user, id, b) {
   // business that issued an invoice is not an editable property of it. Moving an
   // invoice between trading names would change the GSTIN on a document already
   // sent; that is a credit note, not an edit.
-  await env.DB.prepare(
+  //
+  // The paid lock is repeated in the WHERE. The check at the top read the row
+  // some milliseconds ago; a payment landing in between (the Razorpay webhook
+  // marks the invoice PAID on its own) must not be overwritten by a form that
+  // was filled in while it was still unpaid.
+  //
+  // One batch, so the rows and the header change together or not at all. The
+  // rows go first and the header last: every statement carries the same "still
+  // open" condition, and the header is the one that may itself set PAID.
+  let res;
+  try {
+    const header = env.DB.prepare(
     `UPDATE invoices SET number=?, issue_date=?, due_date=?, currency=?, tax_mode=?,
        tax_rate=?, discount_pct=?, shipping=?, shipping_mode=?, packaging=?, packaging_label=?,
        round_off=?, show_pay_qr=?,
        status=?, notes=?, client_name=?, client_email=?, client_phone=?, client_addr=?, client_gst=?,
        total=?, gift_code=?, gift_amount=?, amount_received=?, updated_at=?
-     WHERE id=? AND user_id=?`
-  ).bind(inv.number, inv.issue_date, inv.due_date, inv.currency, inv.tax_mode,
+     WHERE id=? AND user_id=? AND ${STILL_OPEN}`
+    ).bind(inv.number, inv.issue_date, inv.due_date, inv.currency, inv.tax_mode,
          inv.tax_rate, inv.discount_pct, inv.shipping, inv.shipping_mode,
          inv.packaging, inv.packaging_label, inv.round_off, inv.show_pay_qr,
          inv.status, inv.notes, inv.client_name, inv.client_email, inv.client_phone, inv.client_addr,
-         inv.client_gst, total, inv.gift_code, inv.gift_amount, inv.amount_received, now(), id, user.id).run();
-
-  await writeLineItems(env, id, items);
+         inv.client_gst, total, inv.gift_code, inv.gift_amount, inv.amount_received, now(), id, user.id);
+    const out = await env.DB.batch([...lineItemStatements(env, id, items, user.id), header]);
+    res = out[out.length - 1];
+  } catch (e) {
+    if (isNumberClash(e)) return bad(`Invoice number ${inv.number} is already in use.`, 409);
+    throw e;
+  }
+  if (!res?.meta?.changes) {
+    return bad("This invoice was paid (or deleted) while you were editing it, so the edit was not saved. " +
+               "Reopen it to see how it stands.", 409);
+  }
   await recordUpiRef(env, id, inv.status, upi.ref);
   await rememberCustomer(env, user.id, inv, { isNew: false });   // an edit: details only, not another invoice
 
@@ -1195,7 +1244,8 @@ async function emailInvoice(env, user, id, b) {
   if (!maySend(env, user.email)) return bad("this account cannot send messages", 403);
   const r = await loadInvoice(env, user, id);
   if (!r) return bad("not found", 404);
-  const to = (b.to || r.inv.client_email || "").trim();
+  // text(): a number or a list where the address belongs used to throw here.
+  const to = (text(b.to, 320) || r.inv.client_email || "").trim();
   if (!isEmail(to)) return bad("valid recipient email required");
 
   // Same CID treatment as the auto-raised invoice: the stored logo is a data:
@@ -1266,7 +1316,7 @@ async function emailInvoice(env, user, id, b) {
     to,
     bcc: user.email,
     fromName: `${bizName || "Invoicer"} Billing`,
-    subject: b.subject || `Invoice ${r.inv.number} from ${bizName || "us"}`,
+    subject: text(b.subject, 200).trim() || `Invoice ${r.inv.number} from ${bizName || "us"}`,
     html,
     text: `Invoice ${r.inv.number}. Total ${r.inv.currency} ${r.inv.total}. View the HTML version in an email client.`,
     attachments: attachments.length ? attachments : undefined,

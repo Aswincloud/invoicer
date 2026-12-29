@@ -95,8 +95,24 @@ function textWidth(s, size, bold = false) {
 // stacked lines, which reads like a form dump rather than an address. Real
 // addresses are written with the city and PIN together, so short trailing
 // fragments are re-joined until each line is a sensible width.
+//
+// A fragment wider than the column is wrapped at its spaces. It used to be
+// drawn as one line: an address typed without commas ran across the page and
+// straight through the right-hand "Pay To" block.
 function addressLines(s, maxW, size) {
-  const parts = String(s || "").split(/\s*,\s*|\n/).map((x) => x.trim()).filter(Boolean);
+  const parts = [];
+  for (const raw of String(s || "").slice(0, 1200).split(/\s*,\s*|\n/)) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (textWidth(part, size) <= maxW) { parts.push(part); continue; }
+    let line = "";
+    for (const word of part.split(/\s+/)) {
+      const next = line ? line + " " + word : word;
+      if (line && textWidth(next, size) > maxW) { parts.push(fit(line, maxW, size)); line = word; }
+      else line = next;
+    }
+    if (line) parts.push(fit(line, maxW, size));   // fit: one unbroken word wider than the column
+  }
   const out = [];
   for (const part of parts) {
     const last = out[out.length - 1];
@@ -223,7 +239,9 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   };
 
   // ── header ──
-  p.text(MARGIN, y - 10, inv.biz_name || "Your Business", { size: 16, bold: true });
+  // Names and contact lines are single lines: cut to their column (fit) rather
+  // than left to run under the right-hand block or off the paper.
+  p.text(MARGIN, y - 10, fit(inv.biz_name || "Your Business", 360, 16, true), { size: 16, bold: true });
   p.text(PAGE_W - MARGIN, y - 8, "INVOICE", { size: 18, bold: true, color: "0.18 0.49 0.33", align: "right" });
   y -= 26;
 
@@ -234,7 +252,7 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   // Phone AND email. The phone was on the screen invoice and in neither the PDF
   // nor the email, so every copy actually sent to a client had no number on it.
   const contact = [inv.biz_phone, inv.biz_email].filter(Boolean).join("  ·  ");
-  if (contact) { p.text(MARGIN, y, contact, { size: 8.5, color: "0.36 0.39 0.45" }); y -= 11; }
+  if (contact) { p.text(MARGIN, y, fit(contact, 330, 8.5), { size: 8.5, color: "0.36 0.39 0.45" }); y -= 11; }
   if (inv.biz_gst) { p.text(MARGIN, y, "GSTIN: " + inv.biz_gst, { size: 8.5, color: "0.36 0.39 0.45" }); y -= 11; }
   // MSME registration - the one government identifier a proprietorship with no
   // GSTIN holds, and what makes the MSMED Act 45-day rule apply to a buyer.
@@ -259,12 +277,12 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
   const blockTop = y;
   p.text(MARGIN, y, "BILLED TO", { size: 7.5, bold: true, color: "0.36 0.39 0.45" });
   y -= 13;
-  p.text(MARGIN, y, inv.client_name || "Client", { size: 10.5, bold: true });
+  p.text(MARGIN, y, fit(inv.client_name || "Client", 260, 10.5, true), { size: 10.5, bold: true });
   y -= 12;
   for (const l of addressLines(inv.client_addr, 260, 8.5)) {
     p.text(MARGIN, y, l, { size: 8.5, color: "0.36 0.39 0.45" }); y -= 10.5;
   }
-  if (inv.client_email) { p.text(MARGIN, y, inv.client_email, { size: 8.5, color: "0.36 0.39 0.45" }); y -= 10.5; }
+  if (inv.client_email) { p.text(MARGIN, y, fit(inv.client_email, 260, 8.5), { size: 8.5, color: "0.36 0.39 0.45" }); y -= 10.5; }
   if (inv.client_gst) { p.text(MARGIN, y, "GSTIN: " + inv.client_gst, { size: 8.5, color: "0.36 0.39 0.45" }); y -= 10.5; }
   // Required on a GST invoice; derived from the client's GSTIN state code, the
   // same two digits the editor already uses to choose CGST+SGST vs IGST.
@@ -280,7 +298,7 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
       color: pay.kind === "paid" ? "0.18 0.49 0.33" : "0.36 0.39 0.45" });
   ry -= 13;
   for (const l of pay.lines) {
-    p.text(PAGE_W - MARGIN, ry, l, { size: 8.5, color: "0.36 0.39 0.45", align: "right" });
+    p.text(PAGE_W - MARGIN, ry, fit(l, 220, 8.5), { size: 8.5, color: "0.36 0.39 0.45", align: "right" });
     ry -= 10.5;
   }
 
@@ -427,7 +445,7 @@ export function renderInvoicePdf(inv, items, totals, { showGift = false } = {}) 
       for (const word of para.split(/\s+/)) {
         const next = line ? line + " " + word : word;
         if (line && textWidth(next, 8.5) > CONTENT_W) {
-          noteLine(line);
+          noteLine(fit(line, CONTENT_W, 8.5));
           line = word;
         } else line = next;
       }

@@ -110,6 +110,10 @@ function makeDB({ users = [USER], invoices = [], businesses = null } = {}) {
       if (!db.__noUnique && source_ref && db.invoices.some((x) => x.source_ref === source_ref)) {
         throw new Error("UNIQUE constraint failed: invoices.source_ref");
       }
+      // …and the partial one on (user_id, number).
+      if (db.invoices.some((x) => x.user_id === user_id && x.number === number && x.status !== "VOID")) {
+        throw new Error("UNIQUE constraint failed: invoices.user_id, invoices.number");
+      }
       db.invoices.push({ id, user_id, business_id, number, issue_date, due_date, currency,
         tax_mode, tax_rate, discount_pct, shipping, shipping_mode, round_off, status, notes,
         client_name, client_email, client_addr, client_gst, client_phone, total, source, source_ref });
@@ -183,7 +187,12 @@ function makeDB({ users = [USER], invoices = [], businesses = null } = {}) {
       });
       return make([]);
     },
-    async batch(stmts) { for (const s of stmts) await s.run(); },
+    // All or nothing, as on D1.
+    async batch(stmts) {
+      const keep = { invoices: [...db.invoices], line_items: [...db.line_items] };
+      try { for (const s of stmts) await s.run(); }
+      catch (e) { db.invoices = keep.invoices; db.line_items = keep.line_items; throw e; }
+    },
   };
 }
 
@@ -575,6 +584,27 @@ section("a redelivered order does not invoice twice");
   ok("a lost race is handled, not crashed", res.status === 200, String(res.status));
   ok("and reports the winner", body.duplicate === true, JSON.stringify(body));
   ok("no duplicate row written", env.DB._db.invoices.length === 1);
+}
+
+// The number an order would take is already on another invoice (raised by
+// hand, or from a reference differing only in letter case). The order is paid:
+// it must still get its invoice, not a 500 on every retry.
+section("an order whose invoice number is already taken still gets an invoice");
+{
+  const env = envWith();
+  const fb = await (await ingestOrder(await signedRequest(ORDER()), env)).json();
+  const taken = env.DB._db.invoices[0];
+  // Same number, but a different order behind it.
+  taken.source_ref = "SOMETHING-ELSE";
+  const quiet = console.warn; console.warn = () => {};
+  const res = await ingestOrder(await signedRequest(ORDER()), env);
+  console.warn = quiet;
+  const b = await res.json();
+  ok("200, not a 500", res.status === 200 && b.ok && !b.duplicate, `${res.status} ${JSON.stringify(b)}`);
+  ok("numbered with a suffix, the first invoice untouched", b.number === fb.number + "-2" && taken.number === fb.number, b.number);
+  ok("stored with its rows, and emailed under the number it was given",
+     env.DB._db.invoices.length === 2 && env.DB._db.line_items.some((l) => l.invoice_id === b.id) &&
+     env._sent.length === 2 && JSON.stringify(env._sent[1]).includes(b.number));
 }
 
 // ── auth ──────────────────────────────────────────────────────────
