@@ -88,6 +88,14 @@ const receipts = () => mail.filter((m) => /Payment received/.test(m.subject));
     `${s} ${row(id).status} ${mail.map((m) => m.subject).join(" | ")}`);
 }
 
+// Razorpay's 1% checkout discount: paid in full, so nothing is owed.
+for (const [rate, got, alerted] of [[1000, 99000, false], [15, 1485, false], [14.55, 1440, false], [1000, 98999, true], [1000, 101000, true]]) {
+  const id = invoice({ rate, order: "order_d" + got, orderPaise: Math.round(rate * 100) });
+  await paid("order_d" + got, got);
+  report(`₹${rate} paid as ${got} paise: ${alerted ? "the owner is alerted" : "no alert"}`,
+    row(id).status === "PAID" && receipts().length === 1 && alerts().length === (alerted ? 1 : 0), `${row(id).status} ${mail.map((m) => m.subject).join(" | ")}`);
+}
+
 // Edited upward after Checkout was opened.
 {
   const id = invoice({ rate: 1000, order: "order_old", orderPaise: 100000 });

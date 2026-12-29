@@ -772,8 +772,12 @@ async function handleOrderPaid(env, ctx, evt, eventId) {
    word, leaving an invoice "paid in full" that was short or over. The owner is
    told the difference so it can be collected or refunded.
 
+   Except when it is short by 1% or less: Razorpay takes a 1% discount off at
+   checkout, so that is a payment in full and nothing is owed.
+
    Runs after the payment is recorded, so it must never throw (see
    noteEventInvoice): a failure here is logged and the receipts still go. */
+const CHECKOUT_DISCOUNT = 0.01;
 async function alertIfAmountDiffers(env, ctx, inv, payment, gotPaise, how) {
   try {
     if (!gotPaise) return;
@@ -784,6 +788,8 @@ async function alertIfAmountDiffers(env, ctx, inv, payment, gotPaise, how) {
     if (!results || !results.length) return;
     const owedPaise = paise(balanceOf(inv, computeTotals(inv, results).total).balance);
     if (owedPaise === gotPaise) return;
+    // Rounded up, so the discount's own rounding never tips a payment over.
+    if (gotPaise < owedPaise && owedPaise - gotPaise <= Math.ceil(owedPaise * CHECKOUT_DISCOUNT)) return;
     const rs = (p) => `₹${(p / 100).toFixed(2)}`;
     const diff = Math.abs(owedPaise - gotPaise);
     console.error(`${how} payment differs from the balance`, inv.number, gotPaise, owedPaise);
